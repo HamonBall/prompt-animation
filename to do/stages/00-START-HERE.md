@@ -1,7 +1,7 @@
 # Numbered execution stages — start here
 
 Stages 01–07 are complete, including optional 05.3b.
-Stage 09 is complete for the assigned trial. Stage 10 awaits assignment. Follow the [Stage 09 handoff](handoffs/RESUME-09.md). Stage 08 remains partial.
+Stage 09 is complete for the assigned trial after the December 7 fixes. Stage 10 awaits assignment. Follow the [Stage 09 handoff](handoffs/RESUME-09.md). Stage 08 remains partial.
 Historical prerequisite receipts remain under `receipts/`.
 The [scan customer plan and stage map](../sol-prompt-to-preview-plan.md) explains how Stages 08–18 connect the studio delivery to first playback, correction and an observed customer trial. The numbered documents own the work.
 Prepared: 2026-10-14.

@@ -10,7 +10,11 @@ from avatar_app.movement_library.registry import validate_snapshot
 
 MAX_CANDIDATES = 12
 _WORDS = re.compile(r"[a-z0-9]+")
-_COMMON = frozenset("a an and as at by for from in into is it left like me my of on or right the to with your".split())
+_CLAUSES = re.compile(r"[,;.!?]|\b(?:and|then|while)\b")
+_PAIRED_SIDES = re.compile(r"\b(?:left\s+and\s+right|right\s+and\s+left)\b")
+_SIDES = {"left", "right", "both"}
+_COMMON = frozenset("a an and as at by for from in into is it left like me my no of on or right the to with your".split())
+_AMBIGUOUS_ACTIONS = {"turn", "fold", "circle", "roll", "open", "close", "hold", "end"}
 _TERMS = {
     "knees": "knee", "wrists": "wrist", "hands": "hand",
     "bend": "flex", "bending": "flex", "flexion": "flex", "bent": "flex",
@@ -41,6 +45,22 @@ _HELPERS = {
 def _terms(*fields):
     return frozenset(_TERMS.get(word, word) for field in fields
                      for word in _WORDS.findall(field.lower()) if word not in _COMMON)
+
+
+def _candidate_sides(movement_id, clauses, prompt_sides, inherited=None):
+    if len(clauses) == 1:
+        return prompt_sides
+    identity = _terms(movement_id, _DESCRIPTORS.get(movement_id, ""))
+    family, _, action_id = movement_id.partition(".")
+    action = _terms(action_id)
+    if inherited and not any(action & terms for terms, _ in clauses):
+        return {inherited}
+    scored = [((len(action & terms), len((identity - action - {family}) & terms),
+                family in terms), sides) for terms, sides in clauses]
+    best = max(score for score, _ in scored)
+    if any(best):
+        return set().union(*(sides for score, sides in scored if score == best))
+    return prompt_sides
 
 
 @dataclass(frozen=True)
@@ -139,9 +159,15 @@ class MovementIndex:
         query = _terms(prompt)
         matches = []
         for definition, identity, metadata in self._rows:
-            score = 3 * len(query & identity) + len(query & metadata)
-            if score:
-                matches.append((-score, definition.id, definition))
+            names = query & identity
+            context = query & metadata
+            evidence = names | context
+            if not names and len(context) < 2:
+                continue
+            if len(query) > 1 and not (evidence - _AMBIGUOUS_ACTIONS):
+                continue
+            score = 3 * len(names) + len(context)
+            matches.append((-score, definition.id, definition))
         return [row[2] for row in sorted(matches)]
 
     def search(self, prompt):
@@ -181,44 +207,52 @@ class MovementIndex:
                 ranked = [Candidate(definition.id, definition.version, definition.description)]
         candidates = []
         limitations = []
-        words = set(_WORDS.findall(prompt.lower()))
-        sides = words & {"left", "right", "both"}
+        side_text = _PAIRED_SIDES.sub("both", prompt.lower())
+        words = set(_WORDS.findall(side_text))
+        sides = words & _SIDES
+        clauses = [(_terms(part), set(_WORDS.findall(part)) & _SIDES)
+                   for part in _CLAUSES.split(side_text) if part.strip()]
         if words & {"palm", "palms"} and "hand.orient" not in self._catalog.definitions:
-            hand_sides = sides & {"left", "right"} or {"left", "right"}
+            hand_sides = _candidate_sides("hand.orient", clauses, sides) & {"left", "right"} or {"left", "right"}
             for side in sorted(hand_sides):
                 reference = f"reference.{side}.palm"
                 if reference not in profile.capabilities:
                     limitations.append(Limitation("hand.orient", "MISSING_CAPABILITY",
                                                   "Rig lacks a calibrated palm reference", reference))
-        pending = list(reversed(ranked))
+        pending = [(row, None) for row in reversed(ranked)]
         seen = set()
-        primary_count = 0
         helper_ids = set()
         while pending and len(candidates) < MAX_CANDIDATES:
-            candidate = pending.pop()
+            candidate, inherited_side = pending.pop()
             if candidate.id in seen:
                 continue
             seen.add(candidate.id)
             values = dict(proposed.get(candidate.id, {}))
             definition = self._catalog.definitions[candidate.id]
-            if len(sides) == 1 and any(spec.name == "side" for spec in definition.parameter_specs):
-                values.setdefault("side", next(iter(sides)))
             if candidate.id == "support.acquire_release" and candidate.id not in proposed and entry.active_contacts:
                 values = {"operation": "release", "anchor": sorted(entry.active_contacts)[0]}
             try:
+                if sides and "side" not in values and any(spec.name == "side" for spec in definition.parameter_specs):
+                    local = _candidate_sides(candidate.id, clauses, sides, inherited_side)
+                    if len(local) > 1:
+                        c.fail("INVALID_PARAMETER", "The requested side is ambiguous for this movement")
+                    if local:
+                        values["side"] = next(iter(local))
                 checked = self._check(candidate, values, profile, entry, surfaces)
             except c.MotionContractError as exc:
                 if len(limitations) < MAX_CANDIDATES:
                     limitations.append(Limitation(candidate.id, exc.code, str(exc), exc.control_id))
                 continue
             candidates.append(checked)
-            if family is None and candidate.id not in helper_ids and primary_count < 3:
-                primary_count += 1
+            if family is None:
                 for key in reversed(_HELPERS.get(candidate.id, ())):
                     helper = self._catalog.definitions.get(key)
                     if helper is not None and key not in seen:
                         helper_ids.add(key)
-                        pending.append(Candidate(helper.id, helper.version, helper.description))
+                        pending.append((Candidate(helper.id, helper.version, helper.description), values.get("side")))
+        for key in sorted(helper_ids - seen):
+            limitation = Limitation(key, "RESOURCE_LIMIT", "Required helper exceeds the candidate budget")
+            limitations = [limitation, *limitations[:MAX_CANDIDATES - 1]]
         checked = tuple(candidates)
         return CatalogMatches(prompt, checked if family is None else (), self.family_counts,
                               tuple(limitations), summarize_recipe(resolved) if resolved else None,

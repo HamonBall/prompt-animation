@@ -5,7 +5,9 @@ from types import SimpleNamespace
 import unittest
 
 from avatar_app.movement_library import contracts
+from avatar_app.movement_library.composer import compose_recipe
 from avatar_app.movement_library.joints import catalog_for_profile
+from avatar_app.movement_library.registry import Catalog, register_movement
 from avatar_app.motion import Surface
 from avatar_app.planning.retrieval import MovementIndex, summarize_recipe
 
@@ -74,6 +76,10 @@ class EligibilityTests(unittest.TestCase):
         catalog.register_review(replace(review, parameter_envelope=specs), profile)
         self.assertEqual(status(70), "reviewed_for_envelope")
         self.assertEqual(status(71), "experimental")
+        invalid = index.retrieve("bend my knee", profile=profile, entry=entry, surfaces=(Surface(),),
+                                 parameters={"knee.flex": {"angle": 101}})
+        self.assertNotIn("knee.flex", [row.id for row in invalid.candidates])
+        self.assertIn(("knee.flex", "INVALID_PARAMETER"), [(r.id, r.code) for r in invalid.limitations])
 
     def test_missing_opposite_support_blocks_even_reviewed_knee(self):
         profile, entry, catalog, reviews = saved_case("hips_knees", "mixamo", "knee.flex")
@@ -99,6 +105,17 @@ class EligibilityTests(unittest.TestCase):
                       [(row.id, row.control_id) for row in left.limitations])
         right = retrieve("right")
         self.assertIn(("hand.orient", "reviewed_for_envelope"), [(row.id, row.status) for row in right.candidates])
+        for side in ("left", "right", "both"):
+            result = index.retrieve(f"Orient {side} palms upward", profile=profile, entry=reduced,
+                                    surfaces=(Surface(),))
+            orientations = [row for row in result.candidates if row.id == "hand.orient"]
+            if side == "right":
+                self.assertEqual(dict(orientations[0].checked_parameters)["side"], "right")
+                self.assertEqual(orientations[0].status, "reviewed_for_envelope")
+            else:
+                self.assertEqual(orientations, [])
+                self.assertIn(("hand.orient", "MISSING_CAPABILITY", "left.hand.orientation"),
+                              [(r.id, r.code, r.control_id) for r in result.limitations])
 
 
 class PlannerContextTests(unittest.TestCase):
@@ -126,6 +143,105 @@ class PlannerContextTests(unittest.TestCase):
         rows = {row.id: row for row in result.candidates}
         self.assertTrue({"arm.wave_gesture", "pattern.steps", "elbow.flex", "support.acquire_release"} <= rows.keys())
         self.assertEqual(dict(rows["support.acquire_release"].checked_parameters)["operation"], "release")
+
+    def test_incidental_language_does_not_establish_a_movement(self):
+        for prompt in ("Move like a question with no end", "Turn into a forgotten memory",
+                       "Fold yesterday into tomorrow"):
+            with self.subTest(prompt=prompt):
+                self.assertTrue(self.index.search(prompt).missed)
+                self.assertTrue(self.retrieve(prompt).missed)
+        self.assertIn("pelvis.tilt_turn", [row.id for row in self.index.search("Turn your pelvis").candidates])
+
+    def test_mixed_sides_are_checked_on_the_requested_limbs(self):
+        for prompt, knee, wrist in (
+            ("Bend the right knee and circle the left wrist", "right", "left"),
+            ("Circle the right wrist while bending the left knee", "left", "right"),
+        ):
+            with self.subTest(prompt=prompt):
+                rows = {r.id: dict(r.checked_parameters) for r in self.retrieve(prompt).candidates}
+                self.assertEqual(rows["knee.flex"]["side"], knee)
+                self.assertEqual(rows["wrist.circle"]["side"], wrist)
+        prompt = "Bend the right knee and circle the left wrist"
+        entry = replace(self.entry, active_contacts=("right.sole",))
+        blocked = self.retrieve(prompt, entry=entry)
+        self.assertIn(("knee.flex", "ENTRY_MISMATCH"), [(r.id, r.code) for r in blocked.limitations])
+        self.assertNotIn("knee.flex", [r.id for r in blocked.candidates])
+        wrist = next(row for row in blocked.candidates if row.id == "wrist.circle")
+        self.assertEqual((dict(wrist.checked_parameters)["side"], wrist.status), ("left", "experimental"))
+
+    def test_two_arm_actions_use_their_own_clause(self):
+        for prompt in ("Wave hello with your right hand and raise your left arm",
+                       "Raise your left arm and wave hello with your right hand"):
+            with self.subTest(prompt=prompt):
+                rows = {r.id: dict(r.checked_parameters) for r in self.retrieve(prompt).candidates}
+                self.assertEqual(rows["arm.wave_gesture"]["side"], "right")
+                self.assertEqual(rows["arm.raise"]["side"], "left")
+
+    def test_helpers_survive_a_full_page_in_both_catalog_orders(self):
+        folder = Path(__file__).parent / "fixtures/coordinated_body_moves/v1/demo/step-left"
+        entry = contracts.loads(contracts.MotionStateSnapshot, (folder / "entry.json").read_text())
+        source = catalog_for_profile(self.profile)
+        nod = source.definitions["head.nod"]
+        def build_distractor(instance, *args):
+            return source.builder(nod.builder_id)(replace(instance, definition_id=nod.id), *args)
+        rows = [*source.definitions.values(),
+                *(replace(nod, id=f"trial.walk_{i}", builder_id="trial.builder") for i in range(24))]
+        def retrieve(definitions):
+            builders = {row.builder_id: source.builder(row.builder_id) for row in source.definitions.values()}
+            catalog = Catalog({**builders, "trial.builder": build_distractor})
+            for row in definitions:
+                register_movement(row, catalog)
+            return MovementIndex(catalog).retrieve("Walk while waving hello", profile=self.profile,
+                                                  entry=entry, surfaces=(Surface(),))
+        first = retrieve(rows)
+        self.assertEqual(first, retrieve(list(reversed(rows))))
+        self.assertEqual(len(first.candidates), 12)
+        indexed = {r.id: r for r in first.candidates}
+        self.assertIn("pattern.steps", indexed)
+        self.assertEqual(dict(indexed["support.acquire_release"].checked_parameters)["operation"], "release")
+
+    def test_edit_second_nod_preserves_first_instance(self):
+        first = contracts.MovementInstance("first_nod", "head.nod", 1,
+                                           (contracts.ParameterValue("duration_s", 1.0),), ("request",))
+        second = replace(first, instance_id="second_nod",
+                         parameters=(contracts.ParameterValue("duration_s", 2.0),))
+        relation = contracts.Relation("after.first", "after", "first_nod", "second_nod", 0)
+        coverage = contracts.ClauseCoverage("request", "Nod twice", "fulfilled", ("first_nod", "second_nod"))
+        recipe = contracts.MotionRecipe("two.nods", self.profile.avatar_id, self.profile.version,
+                                       self.entry.revision, "new", (first, second), (relation,), (), (), None,
+                                       (coverage,))
+        resolved = compose_recipe(recipe, self.entry, self.profile, (Surface(),), catalog_for_profile(self.profile))
+        for seconds in (1.5, 5.0):
+            result = self.retrieve("Shorten only the second nod", resolved=resolved, target_instance_id="second_nod",
+                                   parameters={"head.nod": {"duration_s": seconds}})
+            self.assertEqual(result.target_instance_id, "second_nod")
+            self.assertEqual(result.recipe_context["instances"][0]["parameters"]["duration_s"], 1.0)
+            self.assertEqual(result.recipe_context["relations"], [contracts.to_dict(relation)])
+            if seconds == 1.5:
+                self.assertEqual(dict(result.candidates[0].checked_parameters)["duration_s"], 1.5)
+            else:
+                self.assertTrue(result.missed)
+                self.assertEqual((result.limitations[0].id, result.limitations[0].code), ("head.nod", "INVALID_PARAMETER"))
+
+    def test_repeated_queries_do_not_share_request_state(self):
+        prompt = "Circle the left wrist"
+        first = self.retrieve(prompt)
+        self.retrieve("Circle the right wrist")
+        miss = self.retrieve("Yesterday glimmers")
+        self.retrieve(miss.prompt, family="wrist")
+        blocked = replace(self.entry, measured_controls=tuple(
+            v for v in self.entry.measured_controls if v.control_id != "left.wrist.flexion"))
+        limited = self.retrieve(prompt, entry=blocked)
+        self.assertIn(("wrist.circle", "MISSING_CAPABILITY"), [(r.id, r.code) for r in limited.limitations])
+        self.assertEqual(first, self.retrieve(prompt))
+
+    def test_conflicting_sides_on_one_movement_require_resolution(self):
+        result = self.retrieve("Circle my left wrist then circle my right wrist")
+        self.assertNotIn("wrist.circle", [r.id for r in result.candidates])
+        self.assertIn(("wrist.circle", "INVALID_PARAMETER"), [(r.id, r.code) for r in result.limitations])
+        paired = self.retrieve("Circle my left and right wrists")
+        wrist = next(row for row in paired.candidates if row.id == "wrist.circle")
+        self.assertEqual(dict(wrist.checked_parameters)["side"], "both")
 
     def test_airborne_swimming_keeps_root_and_body_and_reports_blocked_travel(self):
         result = self.retrieve("Fly like the fish swims")
@@ -187,6 +303,44 @@ class PlannerContextTests(unittest.TestCase):
         summary = summarize_recipe(resolved)
         self.assertTrue(summary["goals"][0]["locked"])
         self.assertEqual(summary["goals"][0]["target"], contracts.to_dict(resolved.recipe.hard_goals[0].target))
+
+    def full_page_context(self):
+        prompt = "Wave hello and nod your head while circling wrists and bend a knee"
+        resolved = self.resolved
+        root = contracts.MovementInstance("travel", "root.travel", 1, (
+            contracts.ParameterValue("frame", "entry_body"),
+            contracts.ParameterValue("path", "arc"),
+            contracts.ParameterValue("distance_m", 1.0),
+        ), ("travel_request",))
+        clause = contracts.ClauseCoverage("travel_request", "Follow an arc", "fulfilled", ("travel",))
+        lock = contracts.GoalSpec("head_lock", "travel_request",
+                                   next(v for v in self.entry.measured_controls if v.control_id == "head.yaw"),
+                                   contracts.TimeInterval(0, 1), 1)
+        relation = contracts.Relation("travel_after_gesture", "after", "gesture", "travel", 0)
+        # Add authored targets to the saved summary fixture without solving new motion.
+        recipe = replace(resolved.recipe, instances=(*resolved.recipe.instances, root),
+                         relations=(*resolved.recipe.relations, relation), hard_goals=(lock,),
+                         clause_coverage=(*resolved.recipe.clause_coverage, clause))
+        end = max(row.interval.end_s for row in resolved.scheduled_instances)
+        schedule = contracts.ScheduledInstance("travel", contracts.TimeInterval(end, end + 2))
+        resolved = replace(resolved, recipe=recipe, resolution_v1=None,
+                           scheduled_instances=(*resolved.scheduled_instances, schedule))
+        result = self.retrieve(prompt, resolved=resolved)
+        return result
+
+    def test_full_page_context_preserves_root_path_and_correction_details(self):
+        result = self.full_page_context()
+        self.assertEqual(len(result.candidates), 12)
+        context = json.loads(result.planner_context())
+        recipe = context["recipe_context"]
+        self.assertEqual(context["prompt"], result.prompt)
+        self.assertEqual(recipe["instances"][-1]["parameters"],
+                         {"frame": "entry_body", "path": "arc", "distance_m": 1.0})
+        self.assertEqual(recipe["relations"][-1]["source_instance_id"], "gesture")
+        self.assertEqual(recipe["schedule"][-1][0], "travel")
+        self.assertTrue(recipe["goals"][0]["locked"])
+        self.assertEqual(recipe["contacts"], [contracts.to_dict(row) for row in self.resolved.merged_contacts])
+        self.assertNotIn("tracks", recipe)
 
 
 def check_local_andrejs():
