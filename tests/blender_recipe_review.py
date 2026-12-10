@@ -17,11 +17,12 @@ from tools.render_root_motion import render_view
 from tools.storage_policy import ARTIFACTS, confined
 
 
-def main(key, stage='07'):
-    if stage not in ('07', '08'):
+def main(key, stage='07', width=None):
+    if stage not in ('07', '08', '10'):
         raise ValueError('Unsupported recipe evidence stage')
     stage_root = ARTIFACTS / 'stages' / stage
     out = confined(stage_root / key, stage_root)
+    render_options = {'width': int(width)} if width is not None else {}
     with store.producer_lease(out):
         recover_evidence(out)
         manifest, _, baked = validate_manifest(out)
@@ -55,7 +56,7 @@ def main(key, stage='07'):
         hull = [[operation(point[i] for point in bounds) for i in range(3)] for operation in (min, max)]
         views, retirement = {}, []
         for label in ('front', 'side'):
-            camera = render_view(handle, profile, out, label, hull)
+            camera = render_view(handle, profile, out, label, hull, **render_options)
             media, plan = encode_view(out, label, manifest['expected_frames'], fps=manifest['fps'],
                                       fps_base=manifest['fps_base'])
             views[label] = dict(camera, media=media, sheet_sha256=store.digest(out / (label + '-sheet.png')))

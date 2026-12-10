@@ -8,7 +8,7 @@ from unittest.mock import patch
 import bpy
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT/'src'))
+sys.path[:0] = [str(ROOT/'src'), str(ROOT/'tests')]
 from avatar_app import main as app
 from avatar_app.motion import ActionPlan
 from avatar_app.pose import update_pose
@@ -17,9 +17,10 @@ from avatar_app.blender.requests import BoundFoundation
 from avatar_app.blender.rig_profile import measure_endpoint
 from avatar_app.blender.geometry import support_skin_height
 from avatar_app.models import PlanError
-from avatar_app.planning.action_interpreter import decode_action
+from avatar_app.planning.action_interpreter import PlannedRecipe, decode_action
 from avatar_app.planning.presets import preset_plan, foot_target, planted
 from avatar_app.planning.movements import movement
+from test_recipe_planner import movement as selected_movement, proposal
 
 args = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else ['demo']
 rig = args[0]
@@ -106,24 +107,39 @@ assert not any('preset' in label.lower() or 'stages' in label.lower() or 'body c
                for label in layout.labels), layout.labels
 assert 'DEFAULT_CLOSED' in app.AVATAR_PT_settings.bl_options
 
-# A descriptive prompt can adapt a foundation via the same interpreter and
-# builder, without selecting a move in the UI.
+# The offline command uses the same preview when the optional page is unavailable.
+scene.avatar_use_reference = True
+scene.avatar_reference_url = 'https://example.com/unavailable'
+scene.avatar_prompt = 'wave twice'
+with patch.object(app, 'load_reference', side_effect=PlanError('Optional page unavailable')), \
+     patch('avatar_app.planning.action_interpreter.get_model', side_effect=AssertionError('Offline command called AI')):
+    assert bpy.ops.avatar.prompt() == {'FINISHED'}
+    assert 'Optional reference unavailable.' in scene.avatar_status
+    phases = []
+    _, message = app.plan_prompt('wave twice', app._state['plan'], handle.surfaces,
+                                 reference_url=scene.avatar_reference_url, progress=phases.append)
+    assert 'Optional reference unavailable.' in message
+    assert phases == ['Loading optional reference', 'Understanding your request']
+scene.avatar_use_reference = False
+
+# The descriptive request reaches the registry planner through the same operator.
 class Model:
     def complete(self, messages, schema, **kwargs):
         payload = json.loads(messages[-1]['content'])
         assert payload['request'] == scene.avatar_prompt
-        assert {b['name'] for b in payload['motion_foundations']} == {'jump','walk','lie','run','wave'}
-        return json.dumps({'kind': 'adapt', 'base': {'name': 'wave', 'side': 'left', 'waves': 1},
-            'stages': [], 'changes':{'head':'left:20'}, 'contact':None, 'factor':1.1,
-            'message':'Greet gently and look toward the other person.'})
+        assert {row['id'] for row in payload['choices']} >= {'head.look', 'arm.wave_gesture'}
+        return json.dumps(proposal(
+            selected_movement('wave', 'arm.wave_gesture', side='left', waves=1),
+            selected_movement('look', 'head.look', clauses=('c2',), yaw=20)))
 
-scene.avatar_prompt = 'Greet someone gently with your left hand and look toward them.'
+scene.avatar_prompt = 'Greet with your left hand while looking left.'
 with patch('avatar_app.planning.action_interpreter.get_model', return_value=Model()):
     assert bpy.ops.avatar.prompt() == {'FINISHED'}
-assert len(app._state['plan'].stages) == 4
-assert dict(app._state['plan'].stages[0].targets)['head_yaw'] == 20
-assert abs(app._state['plan'].final_pose.get('head_yaw') - 20) < .01
-assert all(stage.contacts for stage in app._state['plan'].stages)
+planned = app._state['plan']
+assert isinstance(planned, PlannedRecipe)
+assert {row.definition_id for row in planned.resolved.recipe.instances} == {'head.look', 'arm.wave_gesture'}
+assert all(row.interval.start_s == 0 for row in planned.resolved.scheduled_instances)
+assert planned.motion.contact_events
 
 # Cancel after takeoff while foot-path IK is actively moving both legs.
 handle = app._state['avatar']

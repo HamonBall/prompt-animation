@@ -18,6 +18,8 @@ RUNTIME = ROOT / '.runtime'
 MODEL = RUNTIME / 'Qwen3-4B-Q4_K_M.gguf'
 INFERENCE_IDLE_TIMEOUT = 300
 MAX_RESPONSE_BYTES = 1024 * 1024
+CONTEXT_TOKENS = 8192
+MAX_MESSAGE_CHARS = 22000
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -121,7 +123,7 @@ class LocalModel:
             self.log = (RUNTIME / 'server.log').open('ab')
             self.process = subprocess.Popen([
                 str(executable), '--model', str(MODEL), '--alias', 'avatar-qwen',
-                '--host', '127.0.0.1', '--port', str(port), '--ctx-size', '8192',
+                '--host', '127.0.0.1', '--port', str(port), '--ctx-size', str(CONTEXT_TOKENS),
                 '--threads', '3', '--parallel', '1', '--n-gpu-layers', '0',
                 '--api-key', self.api_key,
             ], stdout=self.log, stderr=self.log, stdin=subprocess.DEVNULL,
@@ -135,19 +137,35 @@ class LocalModel:
             time.sleep(0.2)
         raise PlanError('Local AI is still loading. Try again shortly; your animation is unchanged.')
 
+    def _prompt_token_count(self, messages, template_options):
+        rendered = self._request('/apply-template', {
+            'messages': messages, 'chat_template_kwargs': template_options,
+        }, timeout=15)['prompt']
+        tokens = self._request('/tokenize', {
+            'content': rendered, 'add_special': True, 'parse_special': True,
+        }, timeout=15)['tokens']
+        if not isinstance(tokens, list) or not tokens:
+            raise ValueError('Invalid token count from the local model')
+        return len(tokens)
+
     def complete(self, messages, schema, progress=None):
         with self.lock:
             try:
-                if sum(len(message.get('content', '')) for message in messages) > 22000:
+                if sum(len(message.get('content', '')) for message in messages) > MAX_MESSAGE_CHARS:
                     raise PlanError('This plan is too large for local interpretation. Edit fewer stages at a time.')
                 self.start() if progress is None else self.start(progress)
+                template_options = {'enable_thinking': False}
+                max_tokens = 1800 if {'stages', 'instances', 'selections'} & schema.get('properties', {}).keys() else 600
+                if self._prompt_token_count(messages, template_options) + max_tokens > CONTEXT_TOKENS:
+                    raise PlanError('This request exceeds the local AI token budget. Shorten the request or reference, '
+                                    'or edit fewer stages at a time. Your animation is unchanged.')
                 if progress:
                     progress('Planning body targets locally')
                 return self._completion({
                     'model': 'avatar-qwen', 'messages': messages,
                     'temperature': 0, 'seed': 42,
-                    'max_tokens': 1800 if 'stages' in schema.get('properties', {}) else 600,
-                    'chat_template_kwargs': {'enable_thinking': False},
+                    'max_tokens': max_tokens,
+                    'chat_template_kwargs': template_options,
                     'response_format': {'type': 'json_object', 'schema': schema},
                 }, progress)
             except PlanError:

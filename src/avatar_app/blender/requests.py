@@ -14,6 +14,8 @@ from ..movement_library.recipes import (
     compile_lie_sequence, compile_run_sequence, compile_walk_sequence, foundation_recipe,
 )
 from ..planning.presets import FoundationRequest, FoundationSelection
+from ..planning.action_interpreter import PlannedRecipe, RecipeContext
+from ..planning.routes import select_common_foundation
 from ..pose import PosePlan
 from .foot_mechanics import calibrate_feet
 from .motion import build_action_frames
@@ -29,8 +31,35 @@ class BoundFoundation:
     endpoint_plan: ActionPlan | None = None
 
 
+def capture_recipe_context(handle, text, current, *, approximate=False):
+    """Capture plain rig data before dispatching the planner to a worker."""
+    if not approximate and select_common_foundation(text) is not None:
+        return None
+    if text.strip().lower().rstrip('.!') in ('neutral', 'neutral pose', 'reset pose', 'stand normally'):
+        return None
+    base = calibrate_joint_frames(handle, recorded_at=date.today().isoformat(), include_head_aim=True)
+    revision = current.revision + 1 if current else 0
+    try:
+        profile = calibrate_support(handle, calibrate_feet(handle, base))
+        entry = capture_floor_entry(handle, profile, revision=revision)
+    except c.MotionContractError as exc:
+        if exc.code != 'MISSING_CAPABILITY':
+            raise
+        profile = base
+        entry = capture_floor_entry(handle, profile, revision=revision)
+    resolved = current.resolved if isinstance(current, PlannedRecipe) else None
+    return RecipeContext(profile, entry, tuple(handle.surfaces), catalog_for_profile(profile), resolved)
+
+
 def prepare_preview_request(handle, candidate, current):
     """Bind reviewed public recipes from the app's initial standing result."""
+    if isinstance(candidate, PlannedRecipe):
+        if candidate.resolved.recipe.operation == 'append':
+            c.fail('UNSUPPORTED_GOAL', 'Continuation compiled. Existing playback was kept because it cannot yet be joined.')
+        entry = capture_floor_entry(handle, candidate.profile, revision=candidate.revision)
+        if entry != candidate.motion.entry_snapshot:
+            c.fail('STALE_REVISION', 'The avatar pose changed during local planning. Submit again.')
+        return candidate, candidate.revision
     if not isinstance(candidate, FoundationRequest):
         return candidate, None
     name = candidate.selection.name
@@ -92,6 +121,11 @@ def bind_foundation(handle, selection, profile, *, revision, entry=None):
 
 def request_frames(handle, candidate, progress=lambda fraction: None, *, approximate=False, revision=None):
     """Share the synchronous and modal bake entry for existing plans and bound recipes."""
+    if isinstance(candidate, PlannedRecipe):
+        if revision != candidate.revision:
+            c.fail('STALE_REVISION', 'The planned recipe belongs to a previous result')
+        # A semantic approximation must still pass the ordinary motion checks.
+        return build_action_frames(handle, candidate.motion, progress, profile=candidate.profile)
     if isinstance(candidate, BoundFoundation):
         if revision != candidate.motion.entry_snapshot.revision:
             c.fail('STALE_REVISION', 'The bound recipe belongs to a previous result')

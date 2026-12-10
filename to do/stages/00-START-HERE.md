@@ -1,7 +1,8 @@
 # Numbered execution stages — start here
 
 Stages 01–07 are complete, including optional 05.3b.
-Stage 09 is complete for the assigned trial after the December 7 fixes. Stage 10 awaits assignment. Follow the [Stage 09 handoff](handoffs/RESUME-09.md). Stage 08 remains partial.
+Stage 09 is complete for the assigned trial. Stage 10 is complete for its validated scope. Follow the [Stage 10 handoff](handoffs/RESUME-10.md). Stage 08 remains partial. Stage 11 awaits assignment.
+The [Stage 10 regression test plan](10-ai-planner-test-plan.md) records the follow-up cases and open findings.
 Historical prerequisite receipts remain under `receipts/`.
 The [scan customer plan and stage map](../sol-prompt-to-preview-plan.md) explains how Stages 08–18 connect the studio delivery to first playback, correction and an observed customer trial. The numbered documents own the work.
 Prepared: 2026-10-14.
@@ -48,7 +49,7 @@ Read top to bottom. Dependencies, not filename proximity, determine readiness. E
 | 07 | [Compile and execute composed animation](07-animation-compiler.md) | 06 | [Complete](receipts/07.md) |
 | 08 | [Migrate existing animations to library recipes](08-migrate-foundations.md) | 07 | Paused, [partial receipt](receipts/08.md) |
 | 09 | [Retrieve the right movement capabilities](09-capability-retrieval.md) | 08 | [Complete for the assigned trial](receipts/09.md) |
-| 10 | [Interpret open-ended prompts into movement recipes](10-ai-planner.md) | 09 | Planned |
+| 10 | [Interpret open-ended prompts into movement recipes](10-ai-planner.md) | 09 | [Complete for validated scope](receipts/10.md) |
 | 11 | [Preserve intent through narrow follow-up edits](11-precise-corrections.md) | 10 | Planned |
 | 12 | [Define requested objects and semantic surfaces](12-object-contracts.md) | 11 | Planned |
 | 13 | [Construct simple objects transactionally](13-object-builder.md) | 12 | Planned |

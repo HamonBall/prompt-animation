@@ -6,7 +6,7 @@ import unittest
 import urllib.error
 from unittest.mock import patch
 from avatar_app.models import PlanError
-from avatar_app.planning.local_model import LocalModel, INFERENCE_IDLE_TIMEOUT
+from avatar_app.planning.local_model import CONTEXT_TOKENS, LocalModel, INFERENCE_IDLE_TIMEOUT
 
 
 def stream(*events):
@@ -29,6 +29,7 @@ class LocalModelTests(unittest.TestCase):
         self.client.endpoint = 'http://127.0.0.1:12345'
         self.addCleanup(self.client.close)
         self.start = patch.object(self.client, 'start').start()
+        self.token_count = patch.object(self.client, '_prompt_token_count', return_value=8).start()
         self.addCleanup(patch.stopall)
 
     def test_stream_assembles_complete_plan_and_uses_idle_timeout(self):
@@ -70,6 +71,33 @@ class LocalModelTests(unittest.TestCase):
         with patch.object(self.client.http, 'open', return_value=response):
             with self.assertRaisesRegex(PlanError, 'oversized'):
                 self.client.complete([], {})
+
+    def test_budget_reserves_output_for_plan_and_edit(self):
+        messages = [{'role': 'user', 'content': 'Nod'}]
+        for field, allowance in [('selections', 1800), ('changes', 600)]:
+            with self.subTest(field=field), patch.object(self.client, '_completion', return_value='{}') as complete:
+                schema = {'properties': {field: {}}}
+                self.token_count.return_value = CONTEXT_TOKENS - allowance
+                self.assertEqual(self.client.complete(messages, schema), '{}')
+                self.assertEqual(complete.call_args.args[0]['max_tokens'], allowance)
+                self.assertEqual(complete.call_args.args[0]['chat_template_kwargs'], {'enable_thinking': False})
+                self.token_count.return_value += 1
+                with self.assertRaisesRegex(PlanError, 'exceeds the local AI token budget'):
+                    self.client.complete(messages, schema)
+                complete.assert_called_once()
+
+    def test_token_count_uses_runtime_chat_template_and_special_tokens(self):
+        messages = [{'role': 'user', 'content': 'Nod'}]
+        settings = {'enable_thinking': False}
+        rendered = '<|im_start|>user\nNod<|im_end|>\n<|im_start|>assistant\n'
+        client = LocalModel()
+        self.addCleanup(client.close)
+        with patch.object(client, '_request', side_effect=[{'prompt': rendered}, {'tokens': [1, 2, 3]}]) as send:
+            self.assertEqual(client._prompt_token_count(messages, settings), 3)
+        self.assertEqual([call.args for call in send.call_args_list], [
+            ('/apply-template', {'messages': messages, 'chat_template_kwargs': settings}),
+            ('/tokenize', {'content': rendered, 'add_special': True, 'parse_special': True}),
+        ])
 
 
 if __name__ == '__main__':

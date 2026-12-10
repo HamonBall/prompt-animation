@@ -1,6 +1,8 @@
 # Stage 10 — Interpret open-ended prompts into movement recipes
 
-Status: planned. Dependencies: [09](09-capability-retrieval.md).
+Status: complete for the validated planning scope. See the
+[handoff](handoffs/RESUME-10.md) and [receipt](receipts/10.md).
+Dependencies: [09](09-capability-retrieval.md).
 
 Read [00-START-HERE.md](00-START-HERE.md) and completed prerequisite receipts before execution. Its budgets, numeric tolerances, regression rules and receipt format apply here. Implement only this document.
 
@@ -17,6 +19,8 @@ Have the local AI select and parameterize multiple implemented movements, expres
 3. Use low-level joint/endpoint combinations for unusual goals. Keep one model call for routine requests and allow at most one targeted retry for a schema/capability clarification; log its cause and latency.
 4. Route validated recipes through the composer/compiler. Unknown IDs, malformed JSON, impossible hard constraints and resource overruns fail before scene mutation.
 5. Retain exact shortcuts through the same compiled mechanics. Preserve existing streaming progress, model reuse, error reporting and previous-result behavior. Keep optional reference text untrusted.
+6. Bind positional corrections to the authored recipe in playback order. Validate the recipe revision before presenting an edit proposal. Reject zero and conflicting repetition counts before sending them for interpretation.
+7. Check the rendered chat prompt with the configured model tokenizer before each completion, including a retry. Reserve 1,800 output tokens for a new recipe and 600 for an edit within the 8,192-token local context.
 
 ## Required outputs and handoff
 

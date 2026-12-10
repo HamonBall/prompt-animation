@@ -21,7 +21,7 @@ from tools.root_motion_playback import verify
 from tools.storage_policy import enforce
 
 
-def render_view(handle, profile, out, label, bounds, *, view_basis=None):
+def render_view(handle, profile, out, label, bounds, *, view_basis=None, width=WIDTH):
     scene = handle.scene
     scene.frame_set(1)
     body = view_basis if view_basis is not None else rp.semantic_frame(handle, profile, 'pelvis').to_3x3()
@@ -42,16 +42,16 @@ def render_view(handle, profile, out, label, bounds, *, view_basis=None):
     scene.view_settings.view_transform = 'Standard'
     scene.render.dither_intensity = 0
     scene.render.resolution_percentage = 100
-    scene.render.resolution_x = scene.render.resolution_y = WIDTH
+    scene.render.resolution_x = scene.render.resolution_y = width
     scene.render.image_settings.file_format = 'PNG'
     scene.render.image_settings.compression = 100
     columns = 8
     count = scene.frame_end
     rows = math.ceil(count / columns)
-    pixels_per_cell = WIDTH ** 2
+    pixels_per_cell = width ** 2
     enforce(out, growth=(count + columns * rows) * pixels_per_cell * 8 + 65536,
             temporary=columns * rows * pixels_per_cell * 8 + 65536)
-    sheet = np.zeros((rows * WIDTH, columns * WIDTH, 4), dtype=np.float32)
+    sheet = np.zeros((rows * width, columns * width, 4), dtype=np.float32)
     sheet[:, :, 3] = 1
     folder = out / label
     folder.mkdir(exist_ok=False)
@@ -62,12 +62,12 @@ def render_view(handle, profile, out, label, bounds, *, view_basis=None):
         bpy.ops.render.render(write_still=True)
         image = bpy.data.images.load(str(path), check_existing=False)
         try:
-            x = index % columns * WIDTH
-            y = (rows - 1 - index // columns) * WIDTH
-            sheet[y:y + WIDTH, x:x + WIDTH] = np.array(image.pixels[:]).reshape(WIDTH, WIDTH, 4)
+            x = index % columns * width
+            y = (rows - 1 - index // columns) * width
+            sheet[y:y + width, x:x + width] = np.array(image.pixels[:]).reshape(width, width, 4)
         finally:
             bpy.data.images.remove(image)
-    image = bpy.data.images.new(label, columns * WIDTH, rows * WIDTH, alpha=True)
+    image = bpy.data.images.new(label, columns * width, rows * width, alpha=True)
     try:
         image.pixels.foreach_set(sheet.ravel())
         image.save_render(str(out / (label + '-sheet.png')), scene=scene)

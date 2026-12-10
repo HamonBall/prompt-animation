@@ -15,8 +15,10 @@ def select_common_foundation(text):
     sitting = re.fullmatch(r'(?:please )?sit(?: down)?(?: on (?:the |a |your )?(?:chair|seat))?(?: slowly)?', lowered)
     floor_sitting = re.fullmatch(r'(?:please )?sit(?: down)? on (?:the )?(?:ground|floor)(?: slowly)?', lowered)
     simple = lowered.removeprefix('please ').removesuffix(' slowly')
-    gait = re.fullmatch(r'(walk|walking|run|running)(?: forward)?(?: (2|4) steps)?', simple)
-    wave = re.fullmatch(r'(?:wave|waving)(?: hello|(?: with)? (?:your )?(left|right) (?:hand|arm))?', simple)
+    gait = re.fullmatch(r'(walk|walking|run|running)(?: forward)?(?: (2|4|two|four) steps)?', simple)
+    wave = re.fullmatch(
+        r'(?:wave|waving)(?: hello)?(?: (once|twice|thrice|[1-4] times))?'
+        r'(?: (?:with )?(?:your )?(left|right) (?:hand|arm))?', simple)
     if lying:
         name, options = 'lie', ()
     elif simple in ('lie', 'lying', 'lying down'):
@@ -25,9 +27,13 @@ def select_common_foundation(text):
         name, options = 'jump', ()
     elif gait:
         name = 'run' if gait[1] in ('run', 'running') else 'walk'
-        options = (('steps', int(gait[2] or 4)),)
+        steps = {'two': 2, 'four': 4}.get(gait[2], gait[2] or 4)
+        options = (('steps', int(steps)),)
     elif wave:
-        name, options = 'wave', (('side', wave[1] or 'right'),)
+        name, options = 'wave', (('side', wave[2] or 'right'),)
+        if wave[1]:
+            count = {'once': 1, 'twice': 2, 'thrice': 3}.get(wave[1], wave[1].split()[0])
+            options += (('waves', int(count)),)
     elif floor_sitting:
         name, options = 'sit_floor', ()
     elif sitting:

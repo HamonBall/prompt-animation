@@ -8,11 +8,12 @@ import math
 import bpy
 from bpy.props import StringProperty, BoolProperty, FloatProperty
 from .planning.action_interpreter import interpret_action as interpret_request
+from .movement_library.contracts import RecipePatch
 from .motion import ActionPlan
 from .models import PlanError
 from .pose import PosePlan
 from .blender.avatar import import_avatar, discard_avatar
-from .blender.requests import bake_request, prepare_preview_request, request_frames
+from .blender.requests import bake_request, capture_recipe_context, prepare_preview_request, request_frames
 from .blender.scene import prepare_preview, resolve_seat
 from .blender.demo import create_demo_avatar
 from .planning.reference import load_reference
@@ -80,11 +81,34 @@ def commit_result(context, candidate, result, explanation, started):
 def generate(context, text, approximate=False):
     started = time.perf_counter()
     avatar, current = _state['avatar'], _state['plan']
-    references = [load_reference(context.scene.avatar_reference_url)] if context.scene.avatar_use_reference else []
-    candidate, explanation = interpret_request(text, current, surfaces=getattr(avatar, 'surfaces', ()),
-                                              approximate=approximate, references=references,
-                                              foundation_requests=True)
+    reference_url = context.scene.avatar_reference_url if context.scene.avatar_use_reference else None
+    recipe_context = capture_recipe_context(avatar, text, current, approximate=approximate)
+    candidate, explanation = plan_prompt(text, current, getattr(avatar, 'surfaces', ()),
+                                         approximate=approximate, reference_url=reference_url,
+                                         recipe_context=recipe_context)
+    if isinstance(candidate, RecipePatch):
+        context.scene.avatar_status = explanation
+        return
     apply_candidate(context, candidate, explanation, started, avatar, current, approximate)
+
+
+def plan_prompt(text, current, surfaces, *, approximate=False, reference_url=None, progress=None,
+                recipe_context=None):
+    references, note = [], ''
+    if reference_url is not None:
+        if progress:
+            progress('Loading optional reference')
+        try:
+            references.append(load_reference(reference_url))
+            note = ' Used the optional reference page.'
+        except PlanError:
+            note = ' Optional reference unavailable. Interpreted the request locally.'
+    if progress:
+        progress('Understanding your request')
+    candidate, explanation = interpret_request(text, current, surfaces=surfaces,
+        approximate=approximate, references=references, progress=progress, foundation_requests=True,
+        recipe_context=recipe_context)
+    return candidate, explanation + note
 
 
 class AVATAR_OT_load(bpy.types.Operator):
@@ -158,13 +182,20 @@ class AVATAR_OT_prompt(bpy.types.Operator):
         self._surfaces = tuple(self._avatar.surfaces)
         self._approximate = self.approximate
         self._builder = None
-        reference_url = context.scene.avatar_reference_url if context.scene.avatar_use_reference else ''
+        reference_url = context.scene.avatar_reference_url if context.scene.avatar_use_reference else None
         text = context.scene.avatar_prompt
         current = self._plan
         results = self._results
         phases = self._progress
         surfaces = self._surfaces
         approximate = self._approximate
+        try:
+            recipe_context = capture_recipe_context(self._avatar, text, current, approximate=approximate)
+        except PlanError as exc:
+            _state['last_error'] = str(exc)
+            context.scene.avatar_status = str(exc)
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
         _state['busy'] = True
         _state['cancel_requested'] = False
         _state.update(phase='Preparing request', started=self._started)
@@ -175,12 +206,8 @@ class AVATAR_OT_prompt(bpy.types.Operator):
         def interpret_in_background():
             # This worker receives plain data only and never accesses bpy.
             try:
-                phases.put('Loading reference page' if reference_url else 'Understanding your request')
-                references = [load_reference(reference_url)] if reference_url else []
-                candidate, explanation = interpret_request(text, current, surfaces=surfaces,
-                    approximate=approximate, references=references, progress=phases.put, foundation_requests=True)
-                if references:
-                    explanation += ' Reference: ' + reference_url
+                candidate, explanation = plan_prompt(text, current, surfaces, approximate=approximate,
+                    reference_url=reference_url, progress=phases.put, recipe_context=recipe_context)
                 results.put((True, (candidate, explanation)))
             except Exception as exc:
                 results.put((False, str(exc)))
@@ -249,6 +276,9 @@ class AVATAR_OT_prompt(bpy.types.Operator):
                 raise PlanError('The support surfaces changed during interpretation. Submit again.')
             if _state['plan'] is not self._plan:
                 raise PlanError('The result changed during interpretation. Submit again.')
+            if isinstance(candidate, RecipePatch):
+                context.scene.avatar_status = explanation
+                return {'FINISHED'}
             self._candidate, self._explanation = candidate, explanation
             prepared, revision = prepare_preview_request(self._avatar, candidate, self._plan)
             self._builder = request_frames(self._avatar, prepared,
