@@ -189,20 +189,42 @@ surface geometry.
 
 A `CollisionPolicy` record allows at most 0.003 m commanded contact
 allowance, four bisections and 2,048 candidate pairs per interval. Swept
-clearance requires `interpolation='linear_vertices'` backed by the caller's
-actual continuous geometry, with matching topology and part labels. A
-sampled Blender bone action alone supplies no such guarantee. This returns
-`uncertified-motion-path` when props exist. The supported sweep tests
+clearance from the plain-data API requires `interpolation='linear_vertices'`
+backed by the caller's actual continuous geometry, with matching topology and
+part labels. The Blender adapter also supports the bounded armature path below.
+Samples alone return `uncertified-motion-path` when props exist. The sweep tests
 conservative part and triangle bounds and bisects overlaps. If the bound
 still overlaps without a witness at the refinement limit, the result stays
 uncertain. Overflow reports `resource-limit`.
+
+The Blender 5.1 adapter certifies the app's single-layer, integer-keyed,
+linear translation, scale and quaternion action channels. It bounds the
+angular speed of each normalized quaternion curve, propagates transform-speed
+bounds through ordinary bone parenting, and uses the contributing bone bounds
+for linear vertex-group skinning. The closest endpoint and the speed bound
+enclose each moving vertex for the entire interval, with a 0.05 mm world-space
+rounding allowance. The sweep uses the original face vertices so a diagonal
+change in evaluated triangulation does not invalidate the enclosure. For
+overlaps the adapter evaluates actual Blender subframes, within the same
+four-bisection and candidate-pair limits.
+
+The certificate supports regular inherited bone rotation and scale, static
+external parenting, and ordinary armature object transforms. Bézier or
+fractional keys, NLA blending, drivers, constraints, shape keys, segmented
+B-bones, envelope or dual-quaternion skinning, time remapping and unsupported
+modifier stacks fall back to uncertainty. An interval near a singular
+quaternion or scale also falls back. The derivative model follows the
+[Blender 5.1 bone transforms](https://raw.githubusercontent.com/blender/blender/v5.1.0/source/blender/blenkernel/intern/armature.cc)
+and [linear deformation mixer](https://raw.githubusercontent.com/blender/blender/v5.1.0/source/blender/blenkernel/intern/armature_deform.cc).
 
 A contact record identifies one authored skin patch, the support surface,
 the object version and the permitted anchor kind. Only its clipped region
 within that horizontal surface's contact allowance can pass. Other skin
 parts and other proxies remain active. Exact intersection witnesses carry
 the object part, method and time, with null distance and depth when those
-values were not measured.
+values were not measured. Common endpoint contact records can authorize the
+same patch at a probed subframe. They do not prove continuous scoped contact,
+so a swept contact overlap can still be unresolved.
 
 Pass `BlenderCollisionReview(prepared_scene, ...)` as the optional
 `object_review` to Blender's action build to review evaluated skin before
@@ -212,5 +234,5 @@ review may retain a labelled quality failure, while malformed data and
 resource overflow still abort. A failed or cancelled bake restores the
 prior action and discards a bound staged object candidate. The staged
 candidate remains the caller's responsibility after a successful motion
-review. Stage 14 owns automatic part labels, contact acquisition, interval
-certification for non-linear movements, and coordinated publication.
+review. Stage 14 owns automatic part labels, continuous support acquisition
+for contact spans, and coordinated publication.

@@ -403,6 +403,13 @@ def review_object_collisions(evaluated_motion, collision_scene, policy=Collision
     """Review a stream of samples, retaining bounded diagnostic records."""
     if interpolation not in ('sampled', 'linear_vertices'):
         c.fail('INVALID_PARAMETER', 'Unsupported collision interpolation mode')
+    return _review_samples(
+        evaluated_motion, collision_scene, policy, cancelled,
+        lambda previous, current, work, _: _interval(
+            previous, current, collision_scene, policy, work, interpolation))
+
+
+def _review_samples(evaluated_motion, collision_scene, policy, cancelled, interval_review):
     previous = None
     issues = []
     count = intervals = issue_count = pairs = refinements = 0
@@ -420,7 +427,7 @@ def review_object_collisions(evaluated_motion, collision_scene, policy=Collision
         if previous is not None:
             intervals += 1
             swept_work = [0, 0]
-            found.append(_interval(previous, sample, collision_scene, policy, swept_work, interpolation))
+            found.append(interval_review(previous, sample, swept_work, intervals - 1))
             pairs += swept_work[0]
             refinements += swept_work[1]
         previous = sample
@@ -435,6 +442,69 @@ def review_object_collisions(evaluated_motion, collision_scene, policy=Collision
     if not count:
         c.fail('INVALID_PARAMETER', 'Collision review needs at least one evaluated pose')
     return CollisionReport(tuple(issues), Coverage(count, intervals, pairs, refinements), issue_count, limited)
+
+
+def _bounded_flags(previous, current, bounds, span, scene, policy, work):
+    interval = previous.time_s, current.time_s
+    flags = None
+    if len(previous.meshes) != len(bounds) or len(current.meshes) != len(bounds):
+        return _issue(scene._shapes[0], interval, 'body', 'uncertified-motion-path')
+    for left, right, bound in zip(previous.meshes, current.meshes, bounds, strict=True):
+        if (left.mesh_id != bound.mesh_id or right.mesh_id != bound.mesh_id
+                or len(left.vertices) != len(bound.speeds) or len(right.vertices) != len(bound.speeds)):
+            return _issue(scene._shapes[0], interval, bound.mesh_id, 'uncertified-motion-path')
+        pad = bound.padding(span)
+        low = np.minimum(left.vertices, right.vertices) - pad[:, None]
+        high = np.maximum(left.vertices, right.vertices) + pad[:, None]
+        mesh_low, mesh_high = low.min(axis=0), high.max(axis=0)
+        candidates = tuple(shape for shape in scene._shapes if np.all(mesh_high >= shape.bounds[0] - _EPS)
+                           and np.all(mesh_low <= shape.bounds[1] + _EPS))
+        if not candidates:
+            continue
+        faces = bound.faces
+        face_low, face_high = low[faces].min(axis=1), high[faces].max(axis=1)
+        for shape in candidates:
+            nearby = np.flatnonzero(np.all(face_high >= shape.bounds[0] - _EPS, axis=1)
+                                    & np.all(face_low <= shape.bounds[1] + _EPS, axis=1))
+            if not len(nearby):
+                continue
+            if not _charge(work, policy):
+                return _issue(shape, interval, bound.mesh_id, 'resource-limit')
+            for index in nearby:
+                # Project the two endpoint hulls and outward vertex balls.
+                # One separating plane suffices to exclude this face's sweep.
+                vertices = faces[index]
+                planes = shape.normals.T
+                if np.any(np.all(np.minimum(left.vertices[vertices] @ planes, right.vertices[vertices] @ planes)
+                                 - pad[vertices, None] > shape.offsets + _EPS, axis=0)):
+                    continue
+                flags = _issue(shape, interval, bound.mesh_id, 'swept-refinement-limit')
+                break
+    return flags
+
+
+def _bisect_blender(previous, current, first_frame, last_frame, bounds, scene, policy, work, sample, depth=0):
+    flag = _bounded_flags(previous, current, bounds, last_frame - first_frame, scene, policy, work)
+    if flag is None or flag.method != 'swept-refinement-limit' or depth == policy.max_refinement:
+        return flag
+    work[1] += 1
+    middle_frame = (first_frame + last_frame) / 2
+    # Common acquired supports suppress a subframe witness only in its declared
+    # patch. This does not certify continuous contact or skip the sweep.
+    contacts = tuple(contact for contact in previous.contacts if contact in current.contacts)
+    middle = sample(middle_frame, contacts)
+    found = _static(middle, scene, policy, work)
+    if found is not None and (found.classification == 'definite' or found.method == 'resource-limit'):
+        return found
+    first = _bisect_blender(previous, middle, first_frame, middle_frame, bounds, scene, policy, work,
+                            sample, depth + 1)
+    if first is not None and (first.classification == 'definite' or first.method == 'resource-limit'):
+        return first
+    second = _bisect_blender(middle, current, middle_frame, last_frame, bounds, scene, policy, work,
+                             sample, depth + 1)
+    if second is not None and (second.classification == 'definite' or second.method == 'resource-limit'):
+        return second
+    return found or first or second
 
 
 def capture_blender_sample(handle, time_s, *, contacts=(), part_labels=None):
@@ -480,22 +550,44 @@ class BlenderCollisionReview:
     cancelled: object = lambda: False
 
     def __call__(self, handle, count, fps):
+        from .collision_bounds import BlenderSweepBounds, UncertifiedPath
         from .objects import verify_collision_snapshot
 
         scene = handle.scene
         verify_collision_snapshot(scene, self.collision_scene.snapshot, self.candidate)
         frame, subframe = scene.frame_current, scene.frame_subframe
 
+        def capture_at(position, contacts):
+            if self.cancelled():
+                raise InterruptedError('Object collision review cancelled')
+            integer = int(position)
+            scene.frame_set(integer, subframe=position - integer)
+            return capture_blender_sample(handle, (position - 1) / fps,
+                                          contacts=contacts, part_labels=self.part_labels)
+
         def capture():
-            for index in range(count):
-                if self.cancelled():
-                    raise InterruptedError('Object collision review cancelled')
-                scene.frame_set(index + 1)
-                contacts = self.contacts_at(index + 1) if self.contacts_at else ()
-                yield capture_blender_sample(handle, index / fps, contacts=contacts, part_labels=self.part_labels)
+            for position in range(1, count + 1):
+                yield capture_at(position, self.contacts_at(position) if self.contacts_at else ())
 
         try:
-            report = review_object_collisions(capture(), self.collision_scene, self.policy, cancelled=self.cancelled)
+            certificate = None
+            if self.collision_scene._shapes:
+                try:
+                    certificate = BlenderSweepBounds(handle, count)
+                except (UncertifiedPath, np.linalg.LinAlgError):
+                    pass
+
+            def interval(previous, current, work, index):
+                if certificate is None:
+                    return _interval(previous, current, self.collision_scene, self.policy, work, 'sampled')
+                try:
+                    bounds = certificate.interval(index)
+                except (UncertifiedPath, np.linalg.LinAlgError):
+                    return _interval(previous, current, self.collision_scene, self.policy, work, 'sampled')
+                return _bisect_blender(previous, current, index + 1, index + 2, bounds, self.collision_scene,
+                                       self.policy, work, capture_at)
+
+            report = _review_samples(capture(), self.collision_scene, self.policy, self.cancelled, interval)
             verify_collision_snapshot(scene, self.collision_scene.snapshot, self.candidate)
             return report
         finally:

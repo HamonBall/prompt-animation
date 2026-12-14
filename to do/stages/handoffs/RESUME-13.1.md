@@ -1,6 +1,6 @@
 # Handoff — Stage 13.1 object collision review
 
-Updated 2026-12-14 at HEAD `d8dd384`. Complete for the validated scope.
+Updated 2026-12-14 at HEAD `349be48`. Complete for the validated scope, including the follow-up.
 [Stage 13.1](../13.1-object-collision.md) covers static prop collision review.
 See the [receipt](../receipts/13.1.md) and [API](../../../docs/contracts/scene-api-v1.md#object-collision-review).
 Stage 08 remains paused. Stage 14 awaits explicit assignment.
@@ -17,11 +17,13 @@ Stage 08 remains paused. Stage 14 awaits explicit assignment.
 - The diagnostic evidence job verified the asset and baked motion, rendered all 17
   frames for both rigs in front and side views, and stopped at review. All four
   contact sheets were inspected and bound to the saved motion hashes.
+- Follow-up added conservative Blender 5.1 speed bounds for supported baked
+  armature actions and actual subframe refinement for overlapping bounds.
 
 ## Remaining
 
-- Stage 13.1 has no remaining gates. Stage 14 owns automatic binding of versioned
-  props and support patches, certified interval data and coordinated publication.
+- Stage 13.1 has no remaining gates. Stage 14 remains unassigned and owns
+  automatic binding of versioned props and continuous support patches.
 
 ## Jobs
 
@@ -35,3 +37,8 @@ Stage 08 remains paused. Stage 14 awaits explicit assignment.
   verification and storage from the original run without rebaking.
 - Final whole-root inventory measured 4,257,915,468 retained bytes, an increase
   of 705,163 bytes, with zero temporary bytes and writer leases.
+- Follow-up passed all 73 affected Python checks and the native witnesses,
+  near miss, Demo and Mixamo normal wave reviews, saved Mixamo root-motion
+  regression and rollback checks. Each wave cleared all 207 intervals.
+  Unsupported Bézier interpolation remained uncertain. The final audit
+  confirmed zero storage growth and zero writer leases.

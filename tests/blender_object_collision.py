@@ -4,20 +4,23 @@ import sys
 
 import bpy
 import numpy as np
-from mathutils import Vector
+import json
+import math
+from mathutils import Quaternion, Vector
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'tests'), str(ROOT)]
 
 from avatar_app import scene_contracts as data
-from avatar_app.blender.avatar import import_avatar
+from avatar_app.blender.avatar import discard_avatar, import_avatar
+from avatar_app.blender.collision_bounds import BlenderSweepBounds
 from avatar_app.blender.demo import create_demo_avatar
-from avatar_app.blender.motion import build_action
+from avatar_app.blender.motion import build_action, linear_keys
 from avatar_app.blender.object_collision import (
     AcquiredSupport, BlenderCollisionReview, capture_blender_sample, prepare_collision_scene, review_object_collisions,
     review_swept_interval,
 )
-from avatar_app.blender.objects import build_objects, commit_candidate_objects, scene_snapshot
+from avatar_app.blender.objects import build_objects, commit_candidate_objects, scene_snapshot, update_objects
 from avatar_app.blender.scene import prepare_preview
 from avatar_app.models import PlanError
 from avatar_app.planning.presets import preset_plan
@@ -138,12 +141,127 @@ def seated():
     print('OBJECT_COLLISION_SEATED_CONTACT_PASSED', flush=True)
 
 
+def clear_bake(rig_name):
+    handle = create_demo_avatar() if rig_name == 'demo' else import_avatar(str(ROOT / 'Hip Hop Mixamo.fbx'))
+    prepare_preview(handle)
+    fixture = prop('beside-avatar', 'box', (.18, .18, .45), (1.25, 0, .45))
+    candidate = build_objects(handle.scene, (fixture,), base_revision=0, transaction_id='bounded-wave')
+    review = BlenderCollisionReview(prepare_collision_scene(candidate.snapshot), candidate=candidate)
+    try:
+        result = build_action(handle, preset_plan('wave'), object_review=review)
+    except PlanError as error:
+        diagnostic = getattr(error, 'review', {})
+        print('BOUND_REVIEW_FAILURE', diagnostic.get('metrics'), diagnostic.get('issues', [])[:2], flush=True)
+        raise
+    finally:
+        review.discard()
+    coverage = result['review']['metrics']['prop_collision_coverage']
+    assert result['review']['passed'] and coverage['intervals'] == result['frames'] - 1
+    print('BOUNDED_WAVE_CLEAR', rig_name, coverage, flush=True)
+
+
+def curved_interval():
+    handle = create_demo_avatar()
+    prepare_preview(handle)
+    rig, scene = handle.rig, handle.scene
+    bone = handle.bones['RightForeArm']
+    bone.rotation_mode = 'QUATERNION'
+    for frame, angle in ((1, -70), (2, 70)):
+        bone.rotation_quaternion = Quaternion((0, 0, 1), math.radians(angle))
+        bone.keyframe_insert('rotation_quaternion', frame=frame)
+    linear_keys(rig.animation_data.action)
+    scene.frame_set(1, subframe=.5)
+    mesh_index = next(i for i, obj in enumerate(handle.objects) if obj.name == 'RightHand')
+    middle = capture_blender_sample(handle, .5 / 30)
+    hand = next(mesh for mesh in middle.meshes if mesh.mesh_id == f'avatar.mesh.{mesh_index}')
+    center = hand.vertices[hand.triangles[0]].mean(axis=0)
+    fixture = prop('arc-target', 'box', (.035, .035, .035), center - (0, 0, .0175))
+    candidate = build_objects(scene, (fixture,), base_revision=0, transaction_id='curved')
+    commit_candidate_objects(candidate)
+    collision = prepare_collision_scene(candidate.snapshot)
+    certificate = BlenderSweepBounds(handle, 2)
+    bounds = certificate.interval(0)
+    endpoints = []
+    for frame in (1, 2):
+        scene.frame_set(frame)
+        sample = capture_blender_sample(handle, (frame - 1) / 30)
+        assert review_object_collisions((sample,), collision).passed
+        endpoints.append(sample)
+    for position in (.1, .25, .5, .75, .9):
+        scene.frame_set(1, subframe=position)
+        sample = capture_blender_sample(handle, position / 30)
+        for actual, first, last, bound in zip(sample.meshes, endpoints[0].meshes, endpoints[1].meshes,
+                                             bounds, strict=True):
+            pad = bound.padding(1)[:, None]
+            assert np.all(actual.vertices >= np.minimum(first.vertices, last.vertices) - pad)
+            assert np.all(actual.vertices <= np.maximum(first.vertices, last.vertices) + pad)
+    report = BlenderCollisionReview(collision)(handle, 2, 30)
+    assert report.status == 'collision' and report.coverage.refinements > 0, report
+    assert report.issues[0].interval_s == (.5 / 30, .5 / 30), report
+    print('CURVED_SUBFRAME_WITNESS', report.issues[0].interval_s, report.coverage, flush=True)
+
+    # Shift the prop just off the active hand's pose envelope. The body still
+    # uses the same keyed motion and the reviewer must prove its clearance.
+    near = prop('arc-target', 'box', (.035, .035, .035), center + (0, 0, .11), version=2)
+    current = update_objects(scene, data.ScenePatch('miss', candidate.snapshot.revision, update=(near,)))
+    commit_candidate_objects(current)
+    collision = prepare_collision_scene(current.snapshot)
+    near_miss = BlenderCollisionReview(collision)(handle, 2, 30)
+    assert near_miss.passed, near_miss
+    print('CURVED_NEAR_MISS_CLEAR', near_miss.coverage, flush=True)
+
+    # Unsupported interpolation must preserve the previous fail-closed behavior.
+    animation = rig.animation_data
+    curve = animation.action.layers[0].strips[0].channelbag(animation.action_slot).fcurves[0]
+    curve.keyframe_points[0].interpolation = 'BEZIER'
+    uncertified = BlenderCollisionReview(collision)(handle, 2, 30)
+    assert uncertified.status == 'uncertain', uncertified
+    assert any(issue.method == 'uncertified-motion-path' for issue in uncertified.issues)
+    discard_avatar(handle)
+
+
+def archived_root(rig_name):
+    from tools import artifact_store as store
+    from tools.artifact_bundle import validate_manifest
+
+    directory = ROOT / 'artifacts' / 'stages' / '13.1' / rig_name
+    manifest, _, _ = validate_manifest(directory)
+    saved = json.loads((directory / 'result.json').read_text(encoding='utf-8'))
+    handle = store.open_preview(directory)
+    handle.objects[:] = [obj for obj in handle.objects if obj.type != 'MESH'
+                         or (obj.name != 'Preview floor' and not obj.get('avatar_seat'))]
+    original = data.loads(data.ObjectSpec, json.dumps(saved['fixture']))
+    candidate = build_objects(handle.scene, (original,), base_revision=0, transaction_id='root-witness')
+    commit_candidate_objects(candidate)
+    frames = len(manifest['expected_frames'])
+    certificate = BlenderSweepBounds(handle, frames)
+    assert certificate.root_dynamic
+    witness = BlenderCollisionReview(prepare_collision_scene(candidate.snapshot))(handle, frames, 30)
+    assert witness.status == 'collision'
+    assert not any(issue.method == 'uncertified-motion-path' for issue in witness.issues), witness
+    position = tuple(a + b for a, b in zip(original.placement.position, (0, 1.5, 0), strict=True))
+    relocated = prop(original.object_id.removeprefix('obj.'), original.kind, original.dimensions,
+                     position, version=2)
+    pending = update_objects(handle.scene, data.ScenePatch('root-near', candidate.snapshot.revision,
+                                                            update=(relocated,)))
+    commit_candidate_objects(pending)
+    clear = BlenderCollisionReview(prepare_collision_scene(pending.snapshot))(handle, frames, 30)
+    assert clear.passed, clear
+    print('BOUNDED_ARCHIVED_ROOT', rig_name, witness.coverage, clear.coverage, flush=True)
+
+
 if __name__ == '__main__':
     choice, = sys.argv[sys.argv.index('--') + 1:]
     if choice == 'transaction':
         transaction()
     elif choice == 'seated':
         seated()
+    elif choice == 'curved':
+        curved_interval()
+    elif choice in ('wave-demo', 'wave-mixamo'):
+        clear_bake(choice.removeprefix('wave-'))
+    elif choice in ('root-demo', 'root-mixamo'):
+        archived_root(choice.removeprefix('root-'))
     elif choice in ('demo', 'mixamo'):
         geometry(choice)
     else:
