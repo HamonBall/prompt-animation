@@ -51,6 +51,7 @@ class PlannedRecipe:
 
 _CLAUSE_BOUNDARY = re.compile(
     r'[,;!?]+|\.(?!\d)|\b(?:and then|then|while|and(?!\s+(?:left|right)\b))\b', re.I)
+_SCENE_CLAUSE_BOUNDARY = re.compile(r'[,;!?]+|\.(?=\s|$)|\s+(?:and then|then|while|and)\s+', re.I)
 _CORRECTION = re.compile(r'\b(?:only|instead|slower|faster|shorter|longer|change|adjust|keep everything)\b', re.I)
 _APPEND = re.compile(r'^(?:now\s+)?(?:append|add|after that|follow (?:it|that) with)\b', re.I)
 _AIR = re.compile(r'\b(?:fly|flies|flying|airborne|aloft|off the ground|levitate|hover)\b', re.I)
@@ -98,11 +99,21 @@ _PROPOSAL_SYSTEM = (
 )
 
 
-def _request_clauses(text):
-    phrases = tuple(part.strip() for part in _CLAUSE_BOUNDARY.split(text) if part.strip())
+def _request_clauses(text, *, boundary=_CLAUSE_BOUNDARY):
+    phrases = tuple(part.strip() for part in boundary.split(text) if part.strip())
     if not phrases or len(phrases) > mc.MAX_INSTANCES:
         mc.fail('RESOURCE_LIMIT', 'Use fewer explicit movement clauses')
     return {f'c{index}': phrase for index, phrase in enumerate(phrases, 1)}
+
+
+def interpret_scene_request(text, snapshot, transaction_id):
+    """Preflight object intent separately from a motion or scene publication."""
+    from .scene_requests import resolve_scene_requests
+
+    if not isinstance(text, str) or not 1 <= len(text.strip()) <= 2000:
+        raise PlanError('Enter a scene description of 1–2000 characters.')
+    return resolve_scene_requests(_request_clauses(text, boundary=_SCENE_CLAUSE_BOUNDARY),
+                                  snapshot, transaction_id)
 
 
 def _explicit_count(text):

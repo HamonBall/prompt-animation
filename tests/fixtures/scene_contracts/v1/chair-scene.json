@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "revision": 7,
+  "objects": [
+    {
+      "schema_version": 1,
+      "object_id": "obj.studio-chair",
+      "version": 3,
+      "kind": "chair",
+      "dimensions": [0.6, 0.5, 0.9],
+      "placement": {
+        "schema_version": 1,
+        "position": [1.0, -2.0, 0.1],
+        "orientation": [0.7071067811865476, 0, 0, 0.7071067811865476],
+        "frame": "world"
+      },
+      "material": "material.oak",
+      "owned_generated": false,
+      "provenance": null,
+      "unit": "metre"
+    }
+  ],
+  "selected_object_id": "obj.studio-chair"
+}

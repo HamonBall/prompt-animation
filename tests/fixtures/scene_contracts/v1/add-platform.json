@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "transaction_id": "preview.platform",
+  "base_revision": 7,
+  "add": [
+    {
+      "schema_version": 1,
+      "object_id": "obj.preview-platform",
+      "version": 1,
+      "kind": "platform",
+      "dimensions": [1.0, 1.0, 0.2],
+      "placement": {
+        "schema_version": 1,
+        "position": [2.0, 1.0, 0.0],
+        "orientation": [1, 0, 0, 0],
+        "frame": "world"
+      },
+      "material": "material.default",
+      "owned_generated": true,
+      "provenance": {
+        "schema_version": 1,
+        "clause_ids": ["c1"],
+        "intent": "scene_add"
+      },
+      "unit": "metre"
+    }
+  ],
+  "update": [],
+  "remove": []
+}

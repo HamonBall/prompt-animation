@@ -1,0 +1,127 @@
+# Scene API v1
+
+`avatar_app.scene_contracts` defines immutable plain-data records for requested
+props. `dumps(record)` and `loads(RecordType, text)` use canonical versioned JSON.
+`json_schema(RecordType)` returns a Draft 2020-12 structural schema. The Python
+constructors and preflight enforce geometry, reference, ownership and budget
+rules that require more than structural validation. Records include
+`schema_version: 1` at each level, with explicit nulls for optional values.
+See the [chair snapshot](../../tests/fixtures/scene_contracts/v1/chair-scene.json)
+and [platform patch](../../tests/fixtures/scene_contracts/v1/add-platform.json).
+
+## Authored records and transactions
+
+| Record | V1 fields besides `schema_version` |
+| --- | --- |
+| `Placement` | `position` XYZ in metres, `orientation` unit quaternion in WXYZ order, `frame` equal to `world`. |
+| `RequestProvenance` | Nonempty, unique `clause_ids` and `intent` of `scene_add` or `interaction`. |
+| `ObjectSpec` | `object_id`, `version`, `kind`, `dimensions`, `unit` equal to `metre`, `placement`, `material`, `owned_generated`, and `provenance`. |
+| `SceneSnapshot` | Nonnegative `revision`, ordered `objects`, and nullable `selected_object_id`. |
+| `ObjectVersionRef` | `object_id` and `version`. |
+| `ScenePatch` | `transaction_id`, `base_revision`, and three arrays `add` and `update` of `ObjectSpec`, and `remove` of `ObjectVersionRef`. |
+
+Object IDs use the `obj.` namespace. Material keys use `material.` and select
+one material per object, shared by its parts. A registered external object
+has `owned_generated: false`. Register it with the dimensions and transform of
+the supported shape it actually represents. A generated object must carry the
+user clause that authorized its addition or update. All kinds use a
+local bottom-center origin and +Z up. +Y faces forward. A plane has width and
+depth only and is centered on its origin. Solids use width, depth and height.
+A sphere uses one diameter on all axes. A cylinder uses one diameter on X/Y
+and an independent height. Applicable dimensions are finite, positive, and
+at most 10 m. Authored origins lie within a 20 m radius of the scene origin.
+World geometry extends from that origin according to the object's dimensions
+and orientation.
+
+`apply_scene_patch(snapshot, patch)` validates a candidate in memory. An
+empty patch returns the original snapshot. A nonempty patch with a matching
+base revision returns a snapshot at the next revision. New, unused object
+IDs start at version 1. An update carries the entire replacement spec, retains
+its ID, and advances its version exactly once. A removal supplies the exact
+current version. Update and removal require generated ownership. A patch
+cannot target any ID more than once. Removing the selected object clears the
+selection. Snapshot producers must advance revision when object data or
+selection changes. The downstream publisher must recheck the base revision
+against the live scene before publishing a candidate.
+
+`scene_budget(objects)` counts the complete generated candidate after
+assembly expansion, including unchanged generated objects. Limits are
+64 meshes, 10,000 triangulated faces and 16 distinct generated material keys.
+External objects and the preview floor are outside the generated-prop count.
+The snapshot limit is 1,024 registered objects. Resource failure leaves the
+original snapshot intact.
+
+## Expanded geometry, supports and proxies
+
+`describe_object(spec)` returns `ObjectDescription` containing the
+authoritative `spec` and four derived arrays. IDs use stable part suffixes
+under the object ID. Consumers use the object version alongside those IDs
+for cache invalidation.
+
+| Array | Fields and meaning |
+| --- | --- |
+| `visible_parts` | `part_id`, primitive `kind`, `dimensions`, world-center `placement` and `material`. A builder consumes these dimensions and centers directly. |
+| `collision_proxies` | `proxy_id`, `object_id`, `object_version`, `visible_part_id`, `kind`, `dimensions`, the same world-center `placement`, plus `local_min` and `local_max` about the primitive center. Planar bounds have local Z equal to zero. |
+| `surfaces` | `surface_id`, `object_id`, `object_version`, `visible_part_id`, top-center world `placement`, world `normal`, `region`, `size`, `contact_capability` and `anchor_kinds`. A rectangle uses local width and depth. A disk records its diameter twice. |
+| `landmarks` | `landmark_id`, `kind` of `top_center` or `seat_center`, `surface_id` and world `placement`. |
+
+| Kind | Visible parts and triangulated budget |
+| --- | --- |
+| Box | One box, 12 triangles. |
+| Plane | One rectangle, 2 triangles. |
+| Sphere | One sphere using 16 radial segments, 8 pole-to-pole latitude intervals, and 224 triangles. No planar support top. |
+| Cylinder | One cylinder using 16 radial segments, 60 triangles including cap triangulation without center vertices. Its top support disk is inscribed inside the 16-sided cap. |
+| Chair | Seat, back and four legs, 72 triangles. Seat top at 52% of height, with the back occupying the rear 8% of its depth. The seat region excludes that strip. |
+| Stool | Seat and four legs, 60 triangles. Seat top at full height. |
+| Table | Top and four legs, 60 triangles. Table top at full height. |
+| Platform | One box deck, 12 triangles. Deck top at full height. |
+
+Chair, stool and table use a slab 10% as thick as the slab's top height.
+Each leg is 12% of the total width and depth and reaches the underside of
+its slab. Chair backs extend from the seat height to the full height. Back
+and leg parts have proxies and no support region. A tilted or downward-facing
+top carries `visual_collision_only` with an empty anchor list. An upward
+top within `1e-8` of world vertical in its horizontal normal components
+carries `horizontal_top`. Seats offer the `pelvis` anchor. Other horizontal
+tops offer `sole`, `heel`, `forefoot`, `knee`, `palm`, `pelvis` and
+`back`. Eligibility does not establish a reachable motion.
+
+`contact_surface(surface, anchor, name=None)` hands the existing solver
+an axis-aligned `motion.Surface` at the resolved world height. For yawed
+rectangles it uses a conservative inscribed rectangle. For disks it uses
+an inscribed square. Keep the full `SurfaceSpec` for operations that can
+consume the oriented region. To adapt a resolved chair seat to the legacy
+path, use `anchor='pelvis', name='seat'` and retain `Surface()` as the
+existing floor. The adapter rejects seats outside the legacy height
+range of 0–2 m or smaller than 0.1 m in either inscribed dimension.
+
+`CollisionIssue` reserves the versioned report fields for Stage 13.1.
+It carries `interval_s`, `avatar_part`, `object_id`, `object_version`,
+`proxy_id`, `kind`, `method`, `classification`, and optional
+`clearance_m` and `penetration_m`. Proxies describe geometry and its
+visible-part correspondence. Collision clearance requires the Stage 13.1
+checker and its measured coverage.
+
+## Planner request entry point
+
+`avatar_app.planning.action_interpreter.interpret_scene_request(text, snapshot,
+transaction_id)` returns a `SceneRequestPlan`. Its `requests` carry the
+user clause ID and text, intent, kind, reference mode and optional object ID.
+Its `bindings` carry the clause ID, status (`existing`, `proposed`, or
+`unsupported`), optional versioned object reference and optional surface ID.
+Its `patch` has already been checked against the supplied snapshot. The
+structural schema is available through
+`avatar_app.planning.scene_requests.scene_request_schema()`.
+
+V1 recognizes bounded requests to add or create named primitives and
+assemblies, and chair requests with `sit on` or `use`. An indefinite
+`sit on a chair` reuses a single existing chair or proposes one simple
+chair if none exists. `Use this chair` requires a selected chair and
+`use chair obj.<id>` resolves that exact registered ID. Multiple unqualified
+matches, missing explicit references and unusable seats raise contract
+errors. An explicit simple-room request is retained with an
+`unsupported` binding and no patch additions. Motion-only and metaphor
+clauses do not supply object authorization. Creation defaults to the world
+origin with the default material. Arrangement, scene publication, collision
+review and motion binding remain downstream work. The existing
+`interpret_action` floor and preview-seat behavior remains available.

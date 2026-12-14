@@ -1,6 +1,6 @@
 # Stage 12 — Define requested objects and semantic surfaces
 
-Status: planned. Dependencies: [11](11-precise-corrections.md).
+Status: complete for the validated scope ([receipt](receipts/12.md)). Dependencies: [11](11-precise-corrections.md).
 
 Read [00-START-HERE.md](00-START-HERE.md) and completed prerequisite receipts before execution. Its budgets, numeric tolerances, regression rules and receipt format apply here. Implement only this document.
 

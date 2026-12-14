@@ -1040,8 +1040,9 @@ OPTIONAL_EXTENSIONS = {CurveSpec: ('look_at_world_v1', 'style_timing'), ContactE
                        ExecutableMotion: ('recipe_activation_v1', 'recipe_surfaces_v1')}
 
 
-def to_dict(record):
-    if type(record) not in RECORD_TYPES.values(): fail('INVALID_SCHEMA', 'Unknown record type')
+def to_dict(record, *, record_types=None):
+    allowed = RECORD_TYPES.values() if record_types is None else record_types
+    if type(record) not in allowed: fail('INVALID_SCHEMA', 'Unknown record type')
     def encode(value):
         if isinstance(value,Record):
             return {f.name:encode(getattr(value,f.name)) for f in fields(value)
@@ -1051,8 +1052,9 @@ def to_dict(record):
     return encode(record)
 
 
-def from_dict(record_type, data):
-    if record_type not in RECORD_TYPES.values(): fail('INVALID_SCHEMA', 'Unknown record type')
+def from_dict(record_type, data, *, record_types=None):
+    allowed = RECORD_TYPES.values() if record_types is None else record_types
+    if record_type not in allowed: fail('INVALID_SCHEMA', 'Unknown record type')
     def decode(annotation, value):
         origin, args = get_origin(annotation), get_args(annotation)
         if origin is Annotated:
@@ -1076,7 +1078,8 @@ def from_dict(record_type, data):
             if len(args) == 2 and args[1] is Ellipsis: return tuple(decode(args[0],item) for item in value)
             if len(value) != len(args): fail('INVALID_SCHEMA', 'Missing serialized coordinates')
             return tuple(decode(kind,item) for kind,item in zip(args,value))
-        if is_dataclass(annotation) and issubclass(annotation,Record): return from_dict(annotation,value)
+        if is_dataclass(annotation) and issubclass(annotation,Record):
+            return from_dict(annotation,value,record_types=allowed)
         check_type(value,annotation,'decoded')
         return value
     if type(data) is not dict: fail('INVALID_SCHEMA', 'A record must be a JSON object')
@@ -1095,11 +1098,12 @@ def from_dict(record_type, data):
         fail('INVALID_SCHEMA', f'Incomplete {record_type.__name__} record', details={'cause':str(exc)})
 
 
-def dumps(record):
-    return json.dumps(to_dict(record),sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False)
+def dumps(record, *, record_types=None):
+    return json.dumps(to_dict(record,record_types=record_types),sort_keys=True,separators=(',',':'),
+                      ensure_ascii=False,allow_nan=False)
 
 
-def loads(record_type, text):
+def loads(record_type, text, *, record_types=None):
     if type(text) is not str: fail('INVALID_SCHEMA', 'Serialized contract must be text')
     try: size = len(text.encode('utf-8'))
     except UnicodeEncodeError: fail('INVALID_SCHEMA', 'Serialized contract must be valid UTF-8 text')
@@ -1117,12 +1121,13 @@ def loads(record_type, text):
     except (ValueError,RecursionError) as exc:
         if isinstance(exc,MotionContractError): raise
         fail('INVALID_SCHEMA', 'Malformed contract JSON')
-    return from_dict(record_type,data)
+    return from_dict(record_type,data,record_types=record_types)
 
 
-def json_schema(record_type):
+def json_schema(record_type, *, record_types=None, namespace='movement'):
     """Generate structural Draft 2020-12 schema from the same record annotations."""
-    if record_type not in RECORD_TYPES.values(): fail('INVALID_SCHEMA', 'Unknown record type')
+    allowed = RECORD_TYPES.values() if record_types is None else record_types
+    if record_type not in allowed: fail('INVALID_SCHEMA', 'Unknown record type')
     definitions = {}
     def schema(annotation):
         origin,args = get_origin(annotation),get_args(annotation)
@@ -1152,4 +1157,4 @@ def json_schema(record_type):
         return {'type':{float:'number',int:'integer',bool:'boolean',str:'string',type(None):'null'}[annotation]}
     reference = schema(record_type)
     return {'$schema':'https://json-schema.org/draft/2020-12/schema',
-            '$id':f'urn:avatar-animation:movement:v1:{record_type.__name__}', **reference, '$defs':definitions}
+            '$id':f'urn:avatar-animation:{namespace}:v1:{record_type.__name__}', **reference, '$defs':definitions}

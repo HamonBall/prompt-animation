@@ -51,7 +51,7 @@ Keep implementation contracts, project policies, stage documents and completion 
 
 ## Current work checkpoint
 
-Stage 11 precise corrections is complete for the validated scope. Stage 10 AI planning is complete for the validated scope. Stage 09 capability retrieval is complete for the assigned trial. Stage 08 is paused with a partial receipt. Follow `to do/CURRENT-WORK.md` and `to do/stages/handoffs/RESUME-11.md`. Stage 12 awaits explicit assignment. Preserve current changes and frozen README.md. Store numbered-stage handoffs in `to do/stages/handoffs/RESUME-<stage>.md`.
+Stage 12 object contracts is complete for the validated scope. Stages 10 and 11 are complete for their validated scopes. Stage 09 capability retrieval is complete for the assigned trial. Stage 08 is paused with a partial receipt. Follow `to do/CURRENT-WORK.md` and `to do/stages/handoffs/RESUME-12.md`. Stage 13 awaits explicit assignment. Preserve current changes and frozen README.md. Store numbered-stage handoffs in `to do/stages/handoffs/RESUME-<stage>.md`.
 
 ## Maintenance and future handoffs
 
