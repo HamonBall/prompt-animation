@@ -1,11 +1,15 @@
 import bpy
 import math
+from dataclasses import replace
 from mathutils import Vector
+from .. import scene_contracts as props
 from ..motion import Surface
 from .geometry import rest_foot_rear
+from .objects import commit_candidate_objects, discard_candidate_objects, scene_snapshot, update_objects
 
 
 PREVIEW_FLOOR_SIZE = 5.0
+PREVIEW_SEAT_ID = 'obj.preview-seat'
 
 
 def surface_material(name, color):
@@ -17,12 +21,16 @@ def surface_material(name, color):
 
 
 def resolve_seat(handle, height=.45, enabled=True):
-    """Create a real preview surface and return its plain-data constraint bounds."""
-    for obj in list(handle.environment):
-        if obj.get('avatar_seat'):
-            handle.environment.remove(obj)
-            bpy.data.objects.remove(obj, do_unlink=True)
+    """Keep the original seat placement and support API through the prop builder."""
+    snapshot = scene_snapshot(handle.scene)
+    prior = next((item for item in snapshot.objects if item.object_id == PREVIEW_SEAT_ID), None)
     if not enabled:
+        if prior is not None:
+            environment = [obj for obj in handle.environment if not obj.get('avatar_seat')]
+            patch = props.ScenePatch('preview-seat.remove', snapshot.revision,
+                                     remove=(props.ObjectVersionRef(prior.object_id, prior.version),))
+            commit_candidate_objects(update_objects(handle.scene, patch))
+            handle.environment[:] = environment
         handle.surfaces = (Surface(),)
         return handle.surfaces
     forward = (handle.rig.matrix_world.to_3x3() @ handle.forward).normalized()
@@ -35,23 +43,31 @@ def resolve_seat(handle, height=.45, enabled=True):
     forward_extent = .30*abs(forward.x) + .225*abs(forward.y)
     distance = max(.32, -shoe_back + forward_extent + .035)
     center = origin - forward * distance
-    bpy.ops.mesh.primitive_cube_add(size=1, location=(center.x, center.y, height - .025))
-    seat = bpy.context.object
-    seat.name = 'Preview seat'
-    seat.scale = (.60, .45, .05)
-    seat['avatar_seat'] = True
-    seat.data.materials.append(surface_material('Seat', (.25, .31, .36, 1)))
-    handle.environment.append(seat)
-    # Legs make the surface read as a chair rather than a floating platform.
-    for dx, dy in ((-.24,-.18), (-.24,.18), (.24,-.18), (.24,.18)):
-        bpy.ops.mesh.primitive_cube_add(size=1, location=(center.x+dx, center.y+dy, height/2))
-        leg = bpy.context.object
-        leg.name = 'Seat leg'
-        leg.scale = (.035, .035, height)
-        leg['avatar_seat'] = True
-        leg.data.materials.append(seat.data.materials[0])
-        handle.environment.append(leg)
-    handle.surfaces = (Surface(), Surface('seat', height, (center.x, center.y), (.60, .45)))
+    spec = props.ObjectSpec(PREVIEW_SEAT_ID, prior.version if prior else 1, 'stool',
+                            (.60, .45, height), props.Placement((center.x, center.y, 0)),
+                            'material.preview-seat', True,
+                            props.RequestProvenance(('preview-seat',), 'interaction'))
+    surface, = props.describe_object(spec).surfaces
+    seat = props.contact_surface(surface, 'pelvis', name='seat')
+    if spec != prior:
+        if prior is None:
+            patch = props.ScenePatch('preview-seat.add', snapshot.revision, add=(spec,))
+        else:
+            patch = props.ScenePatch('preview-seat.update', snapshot.revision,
+                                     update=(replace(spec, version=spec.version + 1),))
+        environment = [obj for obj in handle.environment if not obj.get('avatar_seat')]
+        candidate = update_objects(handle.scene, patch)
+        try:
+            parts = [obj for part_id, obj in candidate.objects_by_part.items()
+                     if part_id.startswith(PREVIEW_SEAT_ID + '.')]
+            for obj in parts:
+                obj['avatar_seat'] = True
+            commit_candidate_objects(candidate)
+        except Exception:
+            discard_candidate_objects(candidate)
+            raise
+        handle.environment[:] = environment + parts
+    handle.surfaces = (Surface(), seat)
     return handle.surfaces
 
 

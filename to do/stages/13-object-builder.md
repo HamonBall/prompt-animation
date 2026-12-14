@@ -1,6 +1,6 @@
 # Stage 13 — Construct simple objects transactionally
 
-Status: planned. Dependencies: [12](12-object-contracts.md).
+Status: complete for the validated scope ([receipt](receipts/13.md)). Dependencies: [12](12-object-contracts.md).
 
 Read [00-START-HERE.md](00-START-HERE.md) and completed prerequisite receipts before execution. Its budgets, numeric tolerances, regression rules and receipt format apply here. Implement only this document.
 

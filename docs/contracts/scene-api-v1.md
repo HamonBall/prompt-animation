@@ -122,6 +122,47 @@ matches, missing explicit references and unusable seats raise contract
 errors. An explicit simple-room request is retained with an
 `unsupported` binding and no patch additions. Motion-only and metaphor
 clauses do not supply object authorization. Creation defaults to the world
-origin with the default material. Arrangement, scene publication, collision
-review and motion binding remain downstream work. The existing
+origin with the default material. Prompt-driven arrangement, collision review
+and motion binding remain downstream work. The existing
 `interpret_action` floor and preview-seat behavior remains available.
+
+## Blender builder
+
+`avatar_app.blender.objects` builds directly from the v1 generated object
+specs on Blender's main thread. Call `scene_snapshot(scene)` for the
+current revision and generated specs, then use one of these entry points.
+
+| API | Effect |
+| --- | --- |
+| `build_objects(scene, specs, base_revision=..., transaction_id=...)` | Stage a tuple of additions in a detached owned collection. |
+| `update_objects(scene, patch)` | Stage a versioned add, update or removal. Retain the Blender objects for unchanged specs. |
+| `commit_candidate_objects(candidate)` | Recheck the live snapshot and candidate geometry, publish the candidate collection and return the committed snapshot. Retire superseded owned data after publication. |
+| `discard_candidate_objects(candidate)` | Drop staged resources and preserve the live scene. Safe to repeat on a closed handle. |
+
+Both staging methods return `CandidateObjects`. Read `snapshot`,
+`descriptions`, `surfaces`, `collision_proxies`, and the read-only
+`objects_by_part` mapping. A proxy's `visible_part_id` is the mapping key
+for the corresponding Blender mesh object. Those objects carry
+`avatar_prop_object_id`, `avatar_prop_version`, and `avatar_prop_part_id`
+custom properties. For evaluated world geometry after publication, use the
+object in the scene's current dependency graph. A discarded handle's newly
+created Blender objects must no longer be used.
+
+The owned collection stores the canonical snapshot on
+`avatar_prop_snapshot_v1`. The builder reads it from the live scene during
+staging and commit. One pending candidate per scene is supported. A stale
+or failed commit discards its candidate and preserves the live collection.
+All supported v1 primitive topologies are built without subdivisions or
+modifiers. Actual Blender triangulation must match the declared part counts
+before publication. Meshes and palette materials are released when the
+builder no longer owns them and Blender reports no remaining users.
+
+The supported keys have the `material.` prefix. Their names are
+`default`, `preview-seat`, `oak`, `walnut`, `sand`, `ivory`,
+`charcoal`, `slate`, `rust`, `ochre`, `olive`, `moss`, `teal`,
+`blue`, `plum`, or `clay`. Keys share a material across parts and
+scenes. `obj.preview-seat` is reserved for the existing seat control. It
+uses the stool geometry, existing center and height, and the `seat`
+contact alias. Avatar meshes and other user scene content are outside the
+owned collection. Collision classification and prompt-to-object motion
+binding are separate downstream consumers.

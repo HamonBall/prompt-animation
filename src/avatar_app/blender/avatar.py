@@ -4,6 +4,7 @@ import re
 import bpy
 from mathutils import Vector
 from .geometry import mesh_points
+from .objects import discard_scene_objects
 
 
 REQUIRED = ('Hips', 'Spine', 'Head', 'LeftArm', 'LeftForeArm', 'LeftHand',
@@ -121,8 +122,11 @@ def import_avatar(path: str, import_motion=False) -> AvatarHandle:
 
 
 def discard_avatar(handle):
-    for obj in handle.objects + handle.environment:
-        bpy.data.objects.remove(obj, do_unlink=True)
+    owned = [(obj.as_pointer(), obj) for obj in handle.objects + handle.environment]
+    removed = discard_scene_objects(handle.scene)
+    for pointer, obj in owned:
+        if pointer not in removed:
+            bpy.data.objects.remove(obj, do_unlink=True)
     bpy.data.scenes.remove(handle.scene)
     for action in handle.source_actions:
         if action.users == 0:

@@ -1,11 +1,15 @@
 # Current work pointer
 
-Updated 2026-12-14 against the working tree based on `b187380`.
+Updated 2026-12-14 against the working tree based on `1e3cafc`.
 
-- Latest completed assignment is [Stage 12 object contracts](stages/12-object-contracts.md).
+- Latest completed assignment is [Stage 13 object builder](stages/13-object-builder.md).
+  Native geometry, rollback, resource ceilings and seat/floor regressions passed.
+  See the [handoff](stages/handoffs/RESUME-13.md) and [receipt](stages/receipts/13.md).
+  Stage 13.1 awaits explicit assignment.
+
+- [Stage 12 object contracts](stages/12-object-contracts.md) is complete within its validated scope.
   Plain-data geometry, request resolution, the horizontal support adapter and storage gates passed.
   See the [handoff](stages/handoffs/RESUME-12.md) and [receipt](stages/receipts/12.md).
-  Stage 13 awaits explicit assignment.
 
 - [Stage 11 precise corrections](stages/11-precise-corrections.md) is complete within its validated scope.
   The native matrix, foreground model correction, visual review and storage gates passed. See the [handoff](stages/handoffs/RESUME-11.md) and [receipt](stages/receipts/11.md).
