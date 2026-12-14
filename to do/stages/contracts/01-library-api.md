@@ -36,7 +36,15 @@ Goals record goal_id, source clause, target/control, reference frame, interval a
 - 04: sample_motion(executable, time_s, measured_state, execution_cursor) -> FrameTargets. The per-run cursor stores activated entry bindings; never mutate shared definitions/caches.
 - 06: compose_recipe(recipe, entry_state, profile, surfaces, catalog) -> ResolvedRecipe.
 - 07: compile_recipe(resolved, entry_state, profile) -> ExecutableMotion.
-- 11: apply_recipe_patch(recipe, patch, base_revision) -> revised recipe plus affected-instance set.
+- 11: apply_recipe_patch(recipe, patch, base_revision, *, profile, catalog) -> revised recipe plus affected-instance set.
+
+A `RecipePatch` addresses the exact committed `recipe_id` and `base_revision`.
+It can change registered parameters on existing instance IDs, request a
+versioned whole-recipe slowdown, or bind one registered gesture to a step
+window of an existing alternating step pattern. The optional timing fields
+preserve the existing parameter patch encoding. The composer checks phase
+containment and the compiler checks protected tracks and goals. Blender checks
+unrelated solved motion, root and support before replacing the current action.
 
 Validation returns validated data or raises MotionContractError, a PlanError subclass carrying code, message, instance_id/control_id when applicable, and structured details. Required codes: UNKNOWN_ID, VERSION_MISMATCH, INVALID_PARAMETER, MISSING_CAPABILITY, ENTRY_MISMATCH, CONSTRAINT_CONFLICT, UNRESOLVED_SURFACE, RESOURCE_LIMIT and STALE_REVISION. Distinguish UNSUPPORTED_GOAL from invalid schema at the planner boundary. Error paths must not mutate the scene.
 

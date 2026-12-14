@@ -1,9 +1,10 @@
 """Trusted catalog authoring and pure validation, without builder execution."""
 from dataclasses import replace
+from hashlib import sha256
 from types import MappingProxyType
 from .contracts import (AvatarProfile, ControlValue, MovementDefinition,
     MovementInstance, MotionFragment, MotionRecipe, MotionStateSnapshot, ParameterValue,
-    RecipePatch, VerificationRecord, MotionContractError, fail, check_type, ID,
+    RecipePatch, Relation, VerificationRecord, MotionContractError, fail, check_type, ID,
     validate_parameter, validate_shape)
 
 
@@ -171,7 +172,7 @@ def validate_recipe(recipe, profile, catalog):
 
 
 def validate_patch(patch, recipe, profile, catalog):
-    """Validate a narrow envelope; applying/recompiling it belongs to Stage 11."""
+    """Validate a narrow envelope against its registered parameter definitions."""
     if type(patch) is not RecipePatch or type(recipe) is not MotionRecipe:
         fail('INVALID_PARAMETER', 'Expected typed recipe and patch')
     if patch.recipe_id != recipe.recipe_id: fail('UNKNOWN_ID', 'Patch belongs to a different recipe')
@@ -181,6 +182,18 @@ def validate_patch(patch, recipe, profile, catalog):
     instances = {i.instance_id:i for i in recipe.instances}
     if not set(patch.locked_goal_ids) <= {g.goal_id for g in recipe.hard_goals}:
         fail('UNKNOWN_ID', 'Patch locks an unknown goal')
+    if patch.time_scale_v1 is not None and (patch.locked_goal_ids or any(g.locked for g in recipe.hard_goals)):
+        fail('CONSTRAINT_CONFLICT', 'Whole-motion timing conflicts with a locked goal interval')
+    if patch.step_window_v1 is not None:
+        window = patch.step_window_v1
+        gesture = instances.get(window.instance_id)
+        steps = instances.get(window.step_pattern_id)
+        if gesture is None or steps is None:
+            fail('UNKNOWN_ID', 'The phase correction references an unknown movement')
+        count = next((p.value for p in steps.parameters if p.name == 'count'), 2)
+        if (steps.definition_id != 'pattern.steps' or window.step_number > count
+                or not gesture.definition_id.startswith(('arm.', 'wrist.', 'hand.'))):
+            fail('UNSUPPORTED_GOAL', 'The correction requires a gesture and an existing step in the same step pattern')
     for change in patch.instance_changes:
         if change.instance_id not in instances: fail('UNKNOWN_ID', 'Patch references an unknown instance')
         original = instances[change.instance_id]
@@ -189,6 +202,47 @@ def validate_patch(patch, recipe, profile, catalog):
         validate_instance(replace(original,parameters=tuple(ParameterValue(k,v) for k,v in sorted(values.items())),
                                   explicit_parameters=None),profile,catalog)
     return patch
+
+
+def apply_recipe_patch(recipe, patch, base_revision, *, profile, catalog):
+    """Apply declared parameters to a copy of the exact committed recipe."""
+    if base_revision != recipe.base_revision:
+        fail('STALE_REVISION', 'The committed recipe changed before applying the edit')
+    validate_patch(patch, recipe, profile, catalog)
+    if patch.time_scale_v1 is not None:
+        return replace(recipe, operation='edit', base_revision=base_revision + 1), frozenset(
+            row.instance_id for row in recipe.instances)
+    if patch.step_window_v1 is not None:
+        window = patch.step_window_v1
+        previous = next((row for row in recipe.relations if row.target_instance_id == window.instance_id), None)
+        relation_id = previous.relation_id if previous else 'edit.' + sha256(window.instance_id.encode()).hexdigest()
+        relation = Relation(relation_id, 'after_event', window.step_pattern_id, window.instance_id, 0,
+                            f'step.{window.step_number}.start')
+        relations = tuple(relation if row == previous else row for row in recipe.relations)
+        if previous is None:
+            relations += (relation,)
+        return replace(recipe, operation='edit', base_revision=base_revision + 1, relations=relations), frozenset(
+            (window.instance_id,))
+    changes = {change.instance_id: change.parameters for change in patch.instance_changes}
+    instances = []
+    affected = set()
+    for instance in recipe.instances:
+        overrides = {param.name: param for param in changes.get(instance.instance_id, ())}
+        params = {param.name: param for param in instance.parameters}
+        if not any(params.get(name) != param for name, param in overrides.items()):
+            instances.append(instance)
+            continue
+        affected.add(instance.instance_id)
+        explicit = instance.explicit_parameters
+        if explicit is None:
+            explicit = tuple(params)
+        params.update(overrides)
+        instances.append(replace(instance, parameters=tuple(params.values()),
+                                 explicit_parameters=tuple(sorted(set(explicit) | overrides.keys()))))
+    if not affected:
+        fail('INVALID_PARAMETER', 'The correction must change a registered parameter')
+    return replace(recipe, operation='edit', base_revision=base_revision + 1,
+                   instances=tuple(instances)), frozenset(affected)
 
 
 def validate_snapshot(snapshot, profile):

@@ -43,10 +43,11 @@ candidate action before publishing. A rejected continuation or cancellation
 restores the previous action and timeline.
 
 Segments use a common sample rate and frame-aligned durations. The existing
-motion sample budget applies to the whole candidate. This path supports pose
-articulation. Object-root tracks, loops, and experimental fallback are outside
-the sequence envelope. Segment diagnostics carry their index and global sample
-time. This API does not change how a serialized recipe schedules delayed
+motion sample budget applies to the whole candidate. Stage 11 supports a keyed
+object-root prefix. A continuation that introduces the first object-root track,
+loops, and experimental fallback remain outside the sequence envelope. Segment
+diagnostics carry their index and global sample time. This API does not change
+how a serialized recipe schedules delayed
 support changes within an individual compiled segment.
 
 The floor-sit candidate compiles leg extension from the exact measured seat.
@@ -79,3 +80,18 @@ skin support and reviews a planted descent. It projects the measured seated
 endpoint into the existing editor's pose controls inside the bake transaction.
 The editor keeps the chair stages and the solved endpoint. Slow chair prompts,
 unsupported heights and other entries still use their existing path.
+
+## Stage 11 correction transactions
+
+The prompt adapter retains a recipe and its compiled map with the committed
+action identity and solved samples. A patch recompiles the complete affected
+recipe from its recorded entry. An append plans from the solved last sample and
+rebinds the segment to the checked, rebaked seam. Canceling or rejecting the
+candidate restores the previous action, frame, and timeline.
+
+Narrow patches preserve unrelated compiled tracks and schedule intervals.
+The measured comparison applies 0.5° angular and 2 mm positional limits and
+checks root travel and planted contacts. A whole-motion slowdown currently
+uses half speed for one frame-aligned, non-looping recipe with unlocked timing,
+and checks the original path at corresponding times. A step-window edit moves
+an existing gesture only when its duration fits the selected step.

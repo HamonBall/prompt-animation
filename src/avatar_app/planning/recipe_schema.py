@@ -64,11 +64,12 @@ def parameter_object(definition, *, patch=False, fixed=None, names=None):
                           if not patch and spec.required and not spec.has_default))
 
 
-def edit_schema(targets, parameters=None):
+def edit_schema(targets, parameters=None, *, fixed=None):
     """Offer scoped parameter changes. Coverage is derived from the chosen IDs."""
     choices = [object_schema({
         'id': {'enum': [instance_id]},
-        'parameters': parameter_object(definition, patch=True, names=parameters),
+        'parameters': parameter_object(definition, patch=True, fixed=fixed,
+                                       names=parameters(definition) if callable(parameters) else parameters),
     }) for instance_id, definition in targets]
     return object_schema({
         'schema_version': {'enum': [1]},

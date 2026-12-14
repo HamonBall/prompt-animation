@@ -25,7 +25,7 @@ def register_step_pattern(catalog):
         step, id='pattern.steps', kind='pattern',
         description='Alternate one to four planted steps from captured floor soles',
         parameter_specs=(*parameters, count), builder_id=STEP_PATTERN_BUILDER,
-        phase_events=(),
+        phase_events=tuple(f'step.{index}.start' for index in range(1, 5)),
     ), catalog)
 
 
@@ -39,7 +39,9 @@ def build_step_pattern(instance, entry, profile, surfaces):
     # The composed recipe sees one schedulable instance. Its generated child
     # IDs still distinguish step tracks, contact events, goals and landmarks.
     source = (instance.instance_id,)
-    return replace(fragment, source_instance_ids=source,
+    step_starts = tuple(c.PhaseLandmark(f'step.{index + 1}.start', index * fragment.duration_s / count)
+                        for index in range(count))
+    return replace(fragment, source_instance_ids=source, phase_landmarks=(*step_starts, *fragment.phase_landmarks),
                    tracks=tuple(replace(track, source_instance_ids=source) for track in fragment.tracks),
                    contact_events=tuple(replace(event, source_instance_ids=source)
                                         for event in fragment.contact_events),

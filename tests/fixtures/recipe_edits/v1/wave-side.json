@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "recipe_id": "recipe.test",
+  "base_revision": 0,
+  "instance_changes": [
+    {"schema_version": 1, "instance_id": "wave", "parameters": [
+      {"schema_version": 1, "name": "side", "value": "right"}
+    ]}
+  ],
+  "locked_goal_ids": []
+}

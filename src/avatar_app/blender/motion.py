@@ -329,28 +329,31 @@ def check_measured_seam(previous, current):
         fail('ENTRY_MISMATCH', 'Continuation changed the measured pose at the shared frame')
 
 
-def bake_measured_sequence(handle, action, first, continuations, profile, progress):
+def bake_measured_sequence(handle, action, first, continuations, profile, progress, first_time_scale):
     """Bake local compiled segments into an uncommitted action with shared seams."""
     samples, adapters, source_map = [], [], []
-    offset = 0
+    offset, keyed_root = 0, False
     for index, continuation in enumerate((None, *continuations)):
         entry = samples[-1]['snapshot'] if index else first.entry_snapshot
         motion = continuation(entry) if index else first
-        if not isinstance(motion, ExecutableMotion) or motion.entry_snapshot != entry:
+        if not isinstance(motion, ExecutableMotion) or replace(
+                motion.entry_snapshot, revision=entry.revision) != entry:
             fail('ENTRY_MISMATCH', 'Continuation must compile against the exact measured exit')
-        frames = round(motion.duration_s * first.fps)
+        scale = 1 if index else first_time_scale
+        frames = round(motion.duration_s * first.fps * scale)
         if (motion.fps != first.fps or motion.loop is not None
-                or abs(motion.duration_s * first.fps - frames) > 1e-7):
+                or abs(motion.duration_s * first.fps * scale - frames) > 1e-7):
             fail('UNSUPPORTED_GOAL', 'Measured segments require equal sample rates, frame boundaries and no loops')
         if offset + frames + 1 > MAX_SAMPLES:
             fail('RESOURCE_LIMIT', 'Measured sequence exceeds the shared sample budget')
         try:
-            adapter = FragmentAdapter(handle, motion, profile)
+            adapter = FragmentAdapter(handle, motion, profile, time_scale=scale)
         except MotionContractError as error:
             error.details.setdefault('segment', index)
             raise
-        if adapter.moves_root:
-            fail('UNSUPPORTED_GOAL', 'Measured sequences currently support pose articulation only')
+        if index and adapter.moves_root and not keyed_root:
+            fail('UNSUPPORTED_GOAL', 'This continuation needs an object-root track in the existing prefix')
+        keyed_root |= adapter.moves_root
         adapters.append(adapter)
         source_map.extend(motion.source_map)
         for local in range(frames + 1):
@@ -359,8 +362,10 @@ def bake_measured_sequence(handle, action, first, continuations, profile, progre
             handle._skin_cache_enabled = True
             handle._skin_signature = None
             try:
-                time_s = motion.duration_s if local == frames else local / motion.fps
+                time_s = motion.duration_s if local == frames else local / (motion.fps * scale)
                 sample = adapter.step(time_s, local + 1)
+                if keyed_root:
+                    sample['rotations']['object_root'] = handle.rig.matrix_world.to_quaternion()
             except MotionContractError as error:
                 error.details.update(segment=index, frame=frame)
                 raise
@@ -372,6 +377,9 @@ def bake_measured_sequence(handle, action, first, continuations, profile, progre
                 check_measured_seam(samples[-1], sample)
             else:
                 key_pose(handle.rig, frame)
+                if keyed_root:
+                    for channel in ('location', 'rotation_quaternion', 'scale'):
+                        handle.rig.keyframe_insert(channel, frame=frame, group='Object Root')
                 samples.append(sample)
             handle._skin_cache_enabled = False
             fraction = (index + (local + 1) / (frames + 1)) / (len(continuations) + 1)
@@ -386,19 +394,19 @@ def bake_measured_sequence(handle, action, first, continuations, profile, progre
     return action, samples, report, tuple(source_map)
 
 
-def bake_candidate_frames(handle, plan, repair_floor, progress, profile=None, continuations=()):
+def bake_candidate_frames(handle, plan, repair_floor, progress, profile=None, continuations=(), time_scale=1):
     rig, scene = handle.rig, handle.scene
     typed = isinstance(plan, ExecutableMotion)
-    adapter = FragmentAdapter(handle, plan, profile) if typed and not continuations else None
+    adapter = FragmentAdapter(handle, plan, profile, time_scale=time_scale) if typed and not continuations else None
     revision = plan.entry_snapshot.revision if typed else plan.revision
     action = bpy.data.actions.new(f'Avatar motion r{revision}')
     rig.animation_data.action = action
     try:
         if continuations:
-            return (yield from bake_measured_sequence(handle, action, plan, continuations, profile, progress))
+            return (yield from bake_measured_sequence(handle, action, plan, continuations, profile, progress, time_scale))
         if typed:
             samples = []
-            count = math.ceil(plan.duration_s * plan.fps)
+            count = math.ceil(plan.duration_s * plan.fps * time_scale - 1e-9)
             world_height = profile.height_m
         else:
             target_pose(handle, PosePlan())
@@ -457,7 +465,12 @@ def bake_candidate_frames(handle, plan, repair_floor, progress, profile=None, co
             frame = i + 1
             scene.frame_set(frame)
             if typed:
-                samples.append(adapter.step(min(plan.duration_s, i / plan.fps), frame))
+                source_time = plan.duration_s if i == count else i / (plan.fps * time_scale)
+                sample = adapter.step(source_time, frame)
+                if time_scale != 1:
+                    sample['semantic_details'].update(source_time_s=source_time, time_s=source_time * time_scale)
+                    sample['snapshot'] = replace(sample['snapshot'], captured_time_s=source_time * time_scale)
+                samples.append(sample)
             else:
                 time = min(plan.duration, i / plan.fps)
                 values = sample_motion(plan, time, measured, legacy_cursor)
@@ -673,9 +686,13 @@ def _resolved_endpoint(plan, controls):
 
 
 def build_action_frames(handle, plan, progress=lambda fraction: None, allow_experimental=False, *,
-                        profile=None, continuations=(), endpoint_plan=None):
+                        profile=None, continuations=(), endpoint_plan=None, compare_candidate=None,
+                        retain_measurements=False, from_start=False, time_scale=1):
     """Commit only reviewed motion. One measured repair attempt; restore everything on failure."""
     typed = isinstance(plan, ExecutableMotion)
+    if time_scale != 1 and (time_scale != 2 or not typed or plan.loop is not None
+                           or plan.duration_s * plan.fps * time_scale + 1 > MAX_SAMPLES):
+        fail('UNSUPPORTED_GOAL', 'Whole-motion timing exceeds the supported non-looping playback envelope')
     if endpoint_plan is not None and (not typed or not isinstance(endpoint_plan, ActionPlan)):
         fail('INVALID_PARAMETER', 'A measured endpoint projection needs a compiled action and its preview plan')
     endpoint_origin = handle.bones['Hips'].head.copy() if endpoint_plan is not None else None
@@ -685,14 +702,7 @@ def build_action_frames(handle, plan, progress=lambda fraction: None, allow_expe
     if len(continuations) >= MAX_INSTANCES:
         fail('RESOURCE_LIMIT', 'Measured sequence has too many segments')
     object_pose = {}
-    if typed:
-        adapter = FragmentAdapter(handle, plan, profile)  # read-only preflight
-        if adapter.moves_root:
-            object_pose = {name: tuple(getattr(handle.rig, name))
-                           for name in ('location', 'scale', 'rotation_quaternion',
-                                        'rotation_euler', 'rotation_axis_angle')}
-            object_pose['rotation_mode'] = handle.rig.rotation_mode
-    else:
+    if not typed:
         validate_action(plan)
     rig, scene = handle.rig, handle.scene
     rig.animation_data_create()
@@ -705,8 +715,17 @@ def build_action_frames(handle, plan, progress=lambda fraction: None, allow_expe
     camera = (scene.camera.matrix_world.copy() if scene.camera else None)
     action = None
     try:
+        if from_start:
+            scene.frame_set(scene.frame_start)
+        if typed:
+            adapter = FragmentAdapter(handle, plan, profile)  # read-only preflight
+            if adapter.moves_root or continuations:
+                object_pose = {name: tuple(getattr(rig, name))
+                               for name in ('location', 'scale', 'rotation_quaternion',
+                                            'rotation_euler', 'rotation_axis_angle')}
+                object_pose['rotation_mode'] = rig.rotation_mode
         action, samples, report, source_map = yield from bake_candidate_frames(
-            handle, plan, False, lambda f: progress(f * .5), profile, continuations)
+            handle, plan, False, lambda f: progress(f * .5), profile, continuations, time_scale)
         before = report.to_dict()
         repaired = False
         if not typed and not report.passed and all(i.kind == 'floor_penetration' for i in report.issues):
@@ -722,6 +741,7 @@ def build_action_frames(handle, plan, progress=lambda fraction: None, allow_expe
                               f'({issue.body_part}). Previous animation kept.')
             error.review = report.to_dict()
             raise error
+        comparison = compare_candidate(samples) if compare_candidate is not None else None
         scene.render.fps = plan.fps
         if typed: scene.render.fps_base = 1
         scene.frame_start, scene.frame_end = 1, len(samples)
@@ -753,6 +773,11 @@ def build_action_frames(handle, plan, progress=lambda fraction: None, allow_expe
                       'ending_state':to_dict(samples[-1]['snapshot']),
                       'samples':[s['semantic_details'] for s in samples],
                       'source_map':[to_dict(s) for s in source_map]}
+            if comparison is not None:
+                result['comparison'] = comparison
+            if retain_measurements:
+                result['measurements'] = tuple(s['snapshot'] for s in samples)
+                result['action_uid'] = action.session_uid
             if endpoint is not None:
                 result['ending_pose'] = endpoint
             if plan.loop is not None:
@@ -781,8 +806,9 @@ def build_action_frames(handle, plan, progress=lambda fraction: None, allow_expe
             scene.camera.matrix_world = camera
         scene.render.fps_base = fps_base
         scene.frame_set(frame, subframe=subframe)
-        for name, value in object_pose.items():
-            setattr(rig, name, value)
+        if not from_start:
+            for name, value in object_pose.items():
+                setattr(rig, name, value)
         for bone in rig.pose.bones:
             bone.rotation_mode = modes[bone.name]
             bone.matrix_basis = basis[bone.name]

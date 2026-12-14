@@ -1,6 +1,6 @@
 # Stage 11 — Preserve intent through narrow follow-up edits
 
-Status: planned. Dependencies: [10](10-ai-planner.md).
+Status: complete for the validated scope. See the [handoff](handoffs/RESUME-11.md) and [receipt](receipts/11.md). Dependencies: [10](10-ai-planner.md).
 
 Read [00-START-HERE.md](00-START-HERE.md) and completed prerequisite receipts before execution. Its budgets, numeric tolerances, regression rules and receipt format apply here. Implement only this document.
 

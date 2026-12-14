@@ -763,13 +763,25 @@ class InstancePatch(Record):
 
 
 @dataclass(frozen=True)
+class StepWindowV1(Record):
+    instance_id: ID
+    step_pattern_id: ID
+    step_number: Annotated[int, Rule(minimum=1, maximum=4)]
+
+
+@dataclass(frozen=True)
 class RecipePatch(Record):
     recipe_id: ID
     base_revision: Version
-    instance_changes: Annotated[tuple[InstancePatch, ...], Rule(min_length=1, max_length=MAX_INSTANCES)]
+    instance_changes: Annotated[tuple[InstancePatch, ...], Rule(max_length=MAX_INSTANCES)]
     locked_goal_ids: IDs
+    time_scale_v1: Literal[2] | None = None
+    step_window_v1: StepWindowV1 | None = None
 
-    def _validate(self): distinct(self.instance_changes,'instance_id'); distinct(self.locked_goal_ids,None)
+    def _validate(self):
+        distinct(self.instance_changes,'instance_id'); distinct(self.locked_goal_ids,None)
+        if sum((bool(self.instance_changes), self.time_scale_v1 is not None, self.step_window_v1 is not None)) != 1:
+            fail('INVALID_PARAMETER', 'A recipe patch needs one supported parameter or timing operation')
 
 
 @dataclass(frozen=True)
@@ -1023,6 +1035,7 @@ RECORD_TYPES = {name:value for name,value in tuple(globals().items())
                 if isinstance(value,type) and issubclass(value,Record) and value is not Record}
 
 OPTIONAL_EXTENSIONS = {CurveSpec: ('look_at_world_v1', 'style_timing'), ContactEvent: ('target_world_v1',),
+                       RecipePatch: ('time_scale_v1', 'step_window_v1'),
                        ResolvedRecipe: ('resolution_v1',),
                        ExecutableMotion: ('recipe_activation_v1', 'recipe_surfaces_v1')}
 

@@ -29,7 +29,7 @@ ANGULAR_CHAINS=('head','neck','torso','spine.mid','spine.upper','left.clavicle',
 
 
 class FragmentAdapter:
-    def __init__(self,handle,motion,profile):
+    def __init__(self,handle,motion,profile, *, time_scale=1):
         if type(profile) is not c.AvatarProfile:
             c.fail('INVALID_PARAMETER','ExecutableMotion requires its calibrated profile')
         rp._binding(handle,profile)
@@ -50,7 +50,8 @@ class FragmentAdapter:
         if motion.recipe_surfaces_v1 is not None and motion.recipe_surfaces_v1 != recipe_surface_snapshot(self.activation_surfaces):
             c.fail('STALE_REVISION', 'Resolved surfaces changed after recipe compilation')
         self.activation_catalog = None
-        self.activation_frames = {round(item.time_s * motion.fps) for item in motion.recipe_activation_v1 or ()}
+        self.activation_frames = {round(item.time_s * motion.fps * time_scale)
+                                  for item in motion.recipe_activation_v1 or ()}
         if self.activation_frames:
             from ..movement_library.joints import catalog_for_profile
             self.activation_catalog = catalog_for_profile(profile)
@@ -162,7 +163,7 @@ class FragmentAdapter:
         from ..movement_library.patterns import has_alternating_step_support
         coordinated_support = self.fixed_support and (four_point_support or self.knee_crawl or self.tracked_body_contact or has_step_support(
             motion.entry_snapshot, motion.contact_events, support_controls, motion.duration_s)
-            or has_alternating_step_support(motion, track_ids) or has_running_support(motion, track_ids))
+            or has_alternating_step_support(support_motion, support_controls) or has_running_support(motion, track_ids))
         if self.fixed_support and (profile.version != 8
                                    or any(event.target_world_v1 is None for event in motion.contact_events)
                                    or (track_ids - {'pelvis.position'} and not coordinated_support)):

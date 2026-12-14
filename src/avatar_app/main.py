@@ -8,12 +8,12 @@ import math
 import bpy
 from bpy.props import StringProperty, BoolProperty, FloatProperty
 from .planning.action_interpreter import interpret_action as interpret_request
-from .movement_library.contracts import RecipePatch
 from .motion import ActionPlan
 from .models import PlanError
 from .pose import PosePlan
 from .blender.avatar import import_avatar, discard_avatar
-from .blender.requests import bake_request, capture_recipe_context, prepare_preview_request, request_frames
+from .blender.requests import (RecipeChange, bake_request, capture_recipe_context, prepare_preview_request,
+                               recipe_playback, request_frames)
 from .blender.scene import prepare_preview, resolve_seat
 from .blender.demo import create_demo_avatar
 from .planning.reference import load_reference
@@ -21,6 +21,7 @@ from .planning.presets import FoundationRequest
 
 
 _state = {'avatar': None, 'plan': None, 'history': [], 'busy': False,
+          'recipe_playback': None,
           'cancel_requested': False, 'last_error': None, 'reviewed_plan': None,
           'experimental': False, 'phase': '', 'started': 0}
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,7 +36,8 @@ def apply_candidate(context, candidate, explanation, started, expected_avatar, e
     context.scene.avatar_status = 'Creating animation…'
     context.window_manager.progress_begin(0, 100)
     try:
-        prepared, revision = prepare_preview_request(expected_avatar, candidate, expected_plan)
+        prepared, revision = prepare_preview_request(expected_avatar, candidate, expected_plan,
+                                                     _state['recipe_playback'])
         result = bake_request(expected_avatar, prepared,
                               lambda fraction: context.window_manager.progress_update(fraction * 100),
                               approximate=approximate, revision=revision)
@@ -43,10 +45,23 @@ def apply_candidate(context, candidate, explanation, started, expected_avatar, e
         context.window_manager.progress_end()
     if approximate:
         result['experimental'] = True
-    commit_result(context, candidate, result, explanation, started)
+    commit_result(context, candidate, result, explanation, started, prepared)
 
 
-def commit_result(context, candidate, result, explanation, started):
+def commit_result(context, candidate, result, explanation, started, prepared=None):
+    if isinstance(prepared, RecipeChange):
+        candidate = result['recipe_segments'][-1]
+        if prepared.matched_frame_stride > 1:
+            explanation = 'Applied half-speed playback to the whole motion.'
+        elif prepared.affected:
+            explanation = f'Applied correction to {", ".join(sorted(prepared.affected))}.'
+            support = result['comparison']['supporting_degrees']
+            if support:
+                adjustment = ', '.join(f'{key.replace(".", " ").replace("_", " ")} up to {value:.1f}°'
+                                       for key, value in sorted(support.items()))
+                explanation += f' Adjusted {adjustment} to satisfy the hand or elbow target.'
+        else:
+            explanation = 'Appended at the measured endpoint. ' + explanation
     if isinstance(candidate, FoundationRequest):
         candidate = candidate.plan
         if result.get('ending_state') is not None and not result.get('ending_pose'):
@@ -70,6 +85,7 @@ def commit_result(context, candidate, result, explanation, started):
         explanation += ' Preview seat cleared for floor movement.'
     _state['history'].append((_state['plan'], candidate))
     _state['plan'] = candidate
+    _state['recipe_playback'] = recipe_playback(prepared, result)
     _state['experimental'] = result.get('experimental', False)
     _state['last_error'] = None
     if not _state['experimental']:
@@ -82,13 +98,11 @@ def generate(context, text, approximate=False):
     started = time.perf_counter()
     avatar, current = _state['avatar'], _state['plan']
     reference_url = context.scene.avatar_reference_url if context.scene.avatar_use_reference else None
-    recipe_context = capture_recipe_context(avatar, text, current, approximate=approximate)
+    recipe_context = capture_recipe_context(avatar, text, current, approximate=approximate,
+                                            playback=_state['recipe_playback'])
     candidate, explanation = plan_prompt(text, current, getattr(avatar, 'surfaces', ()),
                                          approximate=approximate, reference_url=reference_url,
                                          recipe_context=recipe_context)
-    if isinstance(candidate, RecipePatch):
-        context.scene.avatar_status = explanation
-        return
     apply_candidate(context, candidate, explanation, started, avatar, current, approximate)
 
 
@@ -131,7 +145,7 @@ class AVATAR_OT_load(bpy.types.Operator):
             handle = import_avatar(bpy.path.abspath(source_path)) if source_path.strip() else create_demo_avatar()
             prepare_preview(handle)
             old = _state['avatar']
-            _state.update(avatar=handle, plan=None, history=[], reviewed_plan=None, last_error=None,
+            _state.update(avatar=handle, plan=None, history=[], reviewed_plan=None, recipe_playback=None, last_error=None,
                           experimental=False)
             context.window.scene = handle.scene
             handle.scene.avatar_path = str(Path(source_path)) if source_path.strip() else ''
@@ -190,7 +204,8 @@ class AVATAR_OT_prompt(bpy.types.Operator):
         surfaces = self._surfaces
         approximate = self._approximate
         try:
-            recipe_context = capture_recipe_context(self._avatar, text, current, approximate=approximate)
+            recipe_context = capture_recipe_context(self._avatar, text, current, approximate=approximate,
+                                                    playback=_state['recipe_playback'])
         except PlanError as exc:
             _state['last_error'] = str(exc)
             context.scene.avatar_status = str(exc)
@@ -246,6 +261,8 @@ class AVATAR_OT_prompt(bpy.types.Operator):
             context.scene.avatar_status = f'{_state["phase"]} · {time.perf_counter()-self._started:.0f}s elapsed (Esc to cancel)'
         if getattr(self, '_builder', None) is not None:
             try:
+                if _state['plan'] is not self._plan or tuple(self._avatar.surfaces) != self._surfaces:
+                    raise PlanError('The result or support surfaces changed during the bake. Submit again.')
                 deadline = time.perf_counter() + .04
                 while time.perf_counter() < deadline:
                     next(self._builder)
@@ -255,7 +272,8 @@ class AVATAR_OT_prompt(bpy.types.Operator):
                 context.window_manager.progress_end()
                 if self._approximate:
                     completed.value['experimental'] = True
-                commit_result(context, self._candidate, completed.value, self._explanation, self._started)
+                commit_result(context, self._candidate, completed.value, self._explanation, self._started,
+                              self._prepared)
                 self.finish(context)
                 return {'FINISHED'}
             except Exception as exc:
@@ -276,11 +294,10 @@ class AVATAR_OT_prompt(bpy.types.Operator):
                 raise PlanError('The support surfaces changed during interpretation. Submit again.')
             if _state['plan'] is not self._plan:
                 raise PlanError('The result changed during interpretation. Submit again.')
-            if isinstance(candidate, RecipePatch):
-                context.scene.avatar_status = explanation
-                return {'FINISHED'}
             self._candidate, self._explanation = candidate, explanation
-            prepared, revision = prepare_preview_request(self._avatar, candidate, self._plan)
+            prepared, revision = prepare_preview_request(self._avatar, candidate, self._plan,
+                                                         _state['recipe_playback'])
+            self._prepared = prepared
             self._builder = request_frames(self._avatar, prepared,
                 lambda fraction: context.window_manager.progress_update(fraction*100),
                 approximate=self._approximate, revision=revision)
@@ -408,7 +425,10 @@ class AVATAR_PT_panel(bpy.types.Panel):
             layout.operator('avatar.restore_reviewed')
         layout.operator('avatar.play')
         plan = _state['plan']
-        if plan:
+        playback = _state['recipe_playback']
+        if playback is not None:
+            layout.label(text=f'{playback.measurements[-1].captured_time_s:g} seconds')
+        elif plan:
             layout.label(text=f'{plan.duration:g} seconds')
         # Wrap status so an unsupported request remains readable in a narrow sidebar.
         import textwrap

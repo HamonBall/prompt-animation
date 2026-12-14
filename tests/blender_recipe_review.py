@@ -18,7 +18,7 @@ from tools.storage_policy import ARTIFACTS, confined
 
 
 def main(key, stage='07', width=None):
-    if stage not in ('07', '08', '10'):
+    if stage not in ('07', '08', '10', '11'):
         raise ValueError('Unsupported recipe evidence stage')
     stage_root = ARTIFACTS / 'stages' / stage
     out = confined(stage_root / key, stage_root)

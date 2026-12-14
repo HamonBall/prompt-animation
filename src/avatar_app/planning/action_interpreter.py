@@ -38,6 +38,7 @@ class PlannedRecipe:
     motion: mc.ExecutableMotion
     profile: mc.AvatarProfile
     support: str
+    time_scale: int = 1
 
     @property
     def revision(self):
@@ -45,7 +46,7 @@ class PlannedRecipe:
 
     @property
     def duration(self):
-        return self.motion.duration_s
+        return self.motion.duration_s * self.time_scale
 
 
 _CLAUSE_BOUNDARY = re.compile(
@@ -601,6 +602,66 @@ def _edit_base(context):
     return recipe
 
 
+def recipe_operation(text, has_recipe):
+    text = text.strip()
+    if _APPEND.search(text):
+        return 'append'
+    if has_recipe and (_CORRECTION.search(text) or _WHOLE_SLOWDOWN.fullmatch(_edit_request(text))
+                       or _STEP_WINDOW.search(text)):
+        return 'edit'
+    return 'new'
+
+
+def _edit_request(text):
+    """Use change clauses for targeting. Preservation clauses remain model context."""
+    return ' '.join(clause for clause in _request_clauses(text).values()
+                    if not re.match(r'\s*(?:keep|preserve|leave|retain|do not change)\b', clause, re.I))
+
+
+def _edit_timing(text):
+    return re.search(r'\b(?:duration|timing|speed|tempo|slower|faster|longer|shorter)\b', text, re.I)
+
+
+_WHOLE_SLOWDOWN = re.compile(
+    r'(?:please\s+)?(?:make (?:the )?(?:whole|entire) (?:motion|animation|clip) slower'
+    r'|slow down (?:the )?(?:whole|entire) (?:motion|animation|clip))', re.I)
+_STEP_WINDOW = re.compile(r'\b(?:only\s+)?during (?:the )?(first|second|third|fourth) step\b', re.I)
+
+
+def _edit_limb_targets(context, text):
+    if re.search(r'\bwrists?\b.*\bonly\b|\bonly\b.*\bwrists?\b', text, re.I):
+        prefixes = ('wrist.',)
+    elif re.search(r'\bknees?\b.*\bhigher\b|\bhigher\b.*\bknees?\b', text, re.I):
+        prefixes = ('knee.lift', 'knee.flex')
+    elif re.search(r'\belbows?\b.*\b(?:direction|inward|outward|forward)\b', text, re.I):
+        prefixes = ('elbow.orient', 'hand.hold', 'hand.trace')
+    else:
+        return None
+    return {item.instance_id for item in _edit_base(context).instances if item.definition_id.startswith(prefixes)}
+
+
+def _edit_parameters(definition, text):
+    if _edit_timing(text):
+        return _TIMING_FIELDS
+    if _requested_edit_side(text):
+        return {'side'}
+    if definition.id.startswith('wrist.') and re.search(r'\bwrists?\b.*\bonly\b|\bonly\b.*\bwrists?\b', text, re.I):
+        return {'angle', 'left_angle', 'right_angle'}
+    if definition.id.startswith('knee.') and re.search(r'\bhigher\b', text, re.I):
+        return {'angle'}
+    if re.search(r'\belbows?\b.*\b(?:direction|inward|outward|forward)\b', text, re.I):
+        if definition.id == 'elbow.orient':
+            return {'angle', 'left_angle', 'right_angle'}
+        if definition.id in ('hand.hold', 'hand.trace'):
+            return {'elbow_plane_deg', 'left_elbow_plane_deg', 'right_elbow_plane_deg'}
+    return None
+
+
+def _requested_edit_side(text):
+    match = re.search(r'\bto\s+(?:the\s+|your\s+)?(left|right)\b(?:\s+(?:hand|arm|side))?', text, re.I)
+    return match[1].lower() if match and re.search(r'\b(?:wave|hand|arm|side)\b', text, re.I) else None
+
+
 def _edit_scope(context, text):
     recipe = _edit_base(context)
     instances = recipe.instances
@@ -635,6 +696,11 @@ def _edit_scope(context, text):
         if len(scoped) != 1 or (named and not scoped <= named):
             mc.fail('CONSTRAINT_CONFLICT', 'Specify one movement to edit')
         return scoped
+    limb_targets = _edit_limb_targets(context, text)
+    if limb_targets is not None:
+        named = named.intersection(limb_targets) if named else limb_targets
+        if not named:
+            mc.fail('UNSUPPORTED_GOAL', 'The current recipe has no movement in the requested limb scope')
     return named
 
 
@@ -652,16 +718,33 @@ def _decode_recipe_edit(data, context, coverage):
     ids = {change.instance_id for change in changes}
     if any(row.status != 'fulfilled' or set(row.source_instance_ids) != ids for row in coverage):
         mc.fail('UNSUPPORTED_GOAL', 'The proposed edit must account for its exact instance scope')
-    text = ' '.join(row.source_clause for row in coverage).lower()
+    text = _edit_request('. '.join(row.source_clause for row in coverage)).lower()
     if ('only' in text or len(recipe.instances) > 1) and len(ids) != 1:
         mc.fail('UNSUPPORTED_GOAL', 'A narrow correction must identify a single existing instance')
-    time_change = re.search(r'\b(?:duration|timing|speed|tempo|slower|faster|longer|shorter)\b', text)
+    time_change = _edit_timing(text)
     scoped = _edit_scope(context, text)
     if scoped and not ids <= scoped:
         mc.fail('UNSUPPORTED_GOAL', 'The proposed edit changes an unrelated instance')
-    if time_change and any(param.name not in _TIMING_FIELDS
-                           for change in changes for param in change.parameters):
-        mc.fail('UNSUPPORTED_GOAL', 'A timing correction cannot change another parameter')
+    original = {item.instance_id: item for item in recipe.instances}
+    for change in changes:
+        item = original.get(change.instance_id)
+        if item is None:
+            mc.fail('UNKNOWN_ID', 'The correction references an unknown movement')
+        offered = _edit_parameters(context.catalog.definitions[item.definition_id], text)
+        if offered is not None and not {param.name for param in change.parameters} <= offered:
+            message = ('A timing correction cannot change another parameter' if time_change
+                       else 'The correction would change a parameter outside the requested scope')
+            mc.fail('UNSUPPORTED_GOAL', message)
+        if item.definition_id in ('knee.lift', 'knee.flex') and re.search(r'\bhigher\b', text):
+            angles = {param.name: param.value for param in item.parameters}
+            if any(param.name == 'angle' and type(param.value) in (float, int)
+                   and param.value <= angles['angle'] for param in change.parameters):
+                mc.fail('UNSUPPORTED_GOAL', 'Raising the knee requires a greater angle')
+    requested_side = _requested_edit_side(text)
+    if requested_side and not time_change:
+        if any(tuple((param.name, param.value) for param in change.parameters) != (('side', requested_side),)
+               for change in changes):
+            mc.fail('UNSUPPORTED_GOAL', f'The side change must target only the {requested_side} side')
     timing_direction = re.search(r'\b(slower|longer|faster|shorter)\b', text)
     if timing_direction:
         direction = 1 if timing_direction[1] in ('slower', 'longer') else -1
@@ -705,14 +788,29 @@ def interpret_recipe(text, context, *, model=None, references=(), progress=None,
     if not isinstance(text, str) or not 1 <= len(text.strip()) <= 2000:
         raise PlanError('Enter a motion description of 1–2000 characters.')
     clauses = _request_clauses(text)
-    if _APPEND.search(text):
-        if context.resolved is None:
-            mc.fail('UNSUPPORTED_GOAL', 'Generate a recipe before appending movement')
-        operations = ('append',)
-    elif context.resolved is not None and _CORRECTION.search(text):
-        operations = ('edit',)
-    else:
-        operations = ('new',)
+    operation = recipe_operation(text, context.resolved is not None)
+    if operation == 'append' and context.resolved is None:
+        mc.fail('UNSUPPORTED_GOAL', 'Generate a recipe before appending movement')
+    operations = (operation,)
+    if operation == 'edit' and _WHOLE_SLOWDOWN.fullmatch(_edit_request(text)):
+        recipe = _edit_base(context)
+        patch = mc.RecipePatch(recipe.recipe_id, recipe.base_revision, (),
+                               tuple(goal.goal_id for goal in recipe.hard_goals if goal.locked), time_scale_v1=2)
+        return validate_patch(patch, recipe, context.profile, context.catalog), 'Whole-motion slowdown.'
+    step_match = _STEP_WINDOW.search(_edit_request(text)) if operation == 'edit' else None
+    if step_match is not None:
+        recipe = _edit_base(context)
+        steps = [item for item in recipe.instances if item.definition_id == 'pattern.steps']
+        gesture_text = _STEP_WINDOW.sub('', _edit_request(text))
+        ids = _edit_scope(context, gesture_text)
+        gestures = [item for item in recipe.instances if item.definition_id.startswith(('arm.', 'wrist.', 'hand.'))
+                    and (not ids or item.instance_id in ids)]
+        if len(steps) != 1 or len(gestures) != 1:
+            mc.fail('UNSUPPORTED_GOAL', 'Specify a single gesture and a single step pattern for this timing edit')
+        window = mc.StepWindowV1(gestures[0].instance_id, steps[0].instance_id, _ORDINALS[step_match[1].lower()])
+        patch = mc.RecipePatch(recipe.recipe_id, recipe.base_revision, (),
+                               tuple(goal.goal_id for goal in recipe.hard_goals if goal.locked), step_window_v1=window)
+        return validate_patch(patch, recipe, context.profile, context.catalog), 'Scoped the gesture to the requested step.'
     if operations != ('edit',):
         previous_count = None
         for clause in clauses.values():
@@ -763,7 +861,7 @@ def interpret_recipe(text, context, *, model=None, references=(), progress=None,
             flight_only = True
     edit_targets = ()
     if operations == ('edit',):
-        scoped = _edit_scope(context, text)
+        scoped = _edit_scope(context, _edit_request(text))
         edit_targets = tuple((row.instance_id, context.catalog.definitions[row.definition_id])
                              for row in context.resolved.recipe.instances if not scoped or row.instance_id in scoped)
     goal_clauses = tuple(key for key, phrase in clauses.items() if _SPATIAL_GOAL.search(phrase))
@@ -782,7 +880,10 @@ def interpret_recipe(text, context, *, model=None, references=(), progress=None,
         parameter_choices['hand.hold']['fixed'].update(hold_params)
     allow_relations = bool(_ORDER.search(text))
     if operations == ('edit',):
-        schema = edit_schema(edit_targets, _TIMING_FIELDS if _TIMING.search(text) else None)
+        change_request = _edit_request(text)
+        side = _requested_edit_side(change_request)
+        schema = edit_schema(edit_targets, lambda definition: _edit_parameters(definition, change_request),
+                             fixed={'side': side} if side else None)
     else:
         schema = proposal_schema(definitions, unbound, operations[0], parameter_choices)
     allowed = set(candidates) | {name for rows in limb_bindings.values() for name, _ in rows}
@@ -1121,6 +1222,9 @@ def interpret_action(text, current=None, model=None, surfaces=None, approximate=
             from dataclasses import replace
             plan = replace(plan, revision=current.revision + 1)
         return plan, 'Neutral standing pose'
+    if recipe_context is not None and recipe_operation(text, recipe_context.resolved is not None) != 'new':
+        return interpret_recipe(text, recipe_context, model=model, references=references,
+                                progress=progress, trace=trace, approximate=approximate)
     surfaces = tuple(surfaces) if surfaces is not None else (current.surfaces if isinstance(current, ActionPlan) else ())
     from .routes import common_route, check_route_destination, select_common_foundation
     try:
