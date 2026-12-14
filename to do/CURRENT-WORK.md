@@ -1,11 +1,15 @@
 # Current work pointer
 
-Updated 2026-12-14 against the working tree based on `1e3cafc`.
+Updated 2026-12-14 against the working tree based on `d8dd384`.
 
-- Latest completed assignment is [Stage 13 object builder](stages/13-object-builder.md).
+- Latest completed assignment is [Stage 13.1 object collision review](stages/13.1-object-collision.md).
+  Static props, bounded sweep review, acquired contact, rollback and full-motion diagnostics passed.
+  See the [handoff](stages/handoffs/RESUME-13.1.md) and [receipt](stages/receipts/13.1.md).
+  Stage 14 awaits explicit assignment.
+
+- [Stage 13 object builder](stages/13-object-builder.md) is complete within its validated scope.
   Native geometry, rollback, resource ceilings and seat/floor regressions passed.
   See the [handoff](stages/handoffs/RESUME-13.md) and [receipt](stages/receipts/13.md).
-  Stage 13.1 awaits explicit assignment.
 
 - [Stage 12 object contracts](stages/12-object-contracts.md) is complete within its validated scope.
   Plain-data geometry, request resolution, the horizontal support adapter and storage gates passed.

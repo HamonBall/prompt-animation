@@ -47,9 +47,20 @@ class MotionIssue:
     kind: str
     frame: int
     body_part: str
-    measured: float
-    limit: float
+    measured: float | None
+    limit: float | None
     stage: str = ''
+
+
+@dataclass(frozen=True)
+class PropMotionIssue(MotionIssue):
+    object_id: str = ''
+    object_version: int = 0
+    proxy_id: str = ''
+    interval_s: tuple = ()
+    method: str = ''
+    classification: str = ''
+    clearance_m: float | None = None
 
 
 @dataclass
@@ -687,7 +698,7 @@ def _resolved_endpoint(plan, controls):
 
 def build_action_frames(handle, plan, progress=lambda fraction: None, allow_experimental=False, *,
                         profile=None, continuations=(), endpoint_plan=None, compare_candidate=None,
-                        retain_measurements=False, from_start=False, time_scale=1):
+                        retain_measurements=False, from_start=False, time_scale=1, object_review=None):
     """Commit only reviewed motion. One measured repair attempt; restore everything on failure."""
     typed = isinstance(plan, ExecutableMotion)
     if time_scale != 1 and (time_scale != 2 or not typed or plan.loop is not None
@@ -735,6 +746,25 @@ def build_action_frames(handle, plan, progress=lambda fraction: None, allow_expe
             action, samples, report, _ = yield from bake_candidate_frames(
                 handle, plan, True, lambda f: progress(.5 + f * .5))
             repaired = report.metrics['floor_penetration_m'] < before['metrics']['floor_penetration_m']
+        if object_review is not None:
+            from .object_collision import BlenderCollisionReview
+            if type(object_review) is not BlenderCollisionReview:
+                fail('INVALID_PARAMETER', 'Prop review requires a versioned Blender collision review')
+            collisions = object_review(handle, len(samples), plan.fps)
+            report.metrics['prop_collision_coverage'] = asdict(collisions.coverage)
+            report.metrics['prop_collision_status'] = collisions.status
+            report.metrics['prop_collision_issue_count'] = collisions.issue_count
+            report.issues.extend(PropMotionIssue(
+                'object_collision' if issue.classification == 'definite' else issue.kind,
+                round(issue.interval_s[0] * plan.fps) + 1, issue.avatar_part, issue.penetration_m,
+                object_review.policy.contact_tolerance_m if issue.penetration_m is not None else None,
+                object_id=issue.object_id, object_version=issue.object_version, proxy_id=issue.proxy_id,
+                interval_s=issue.interval_s, method=issue.method, classification=issue.classification,
+                clearance_m=issue.clearance_m) for issue in collisions.issues)
+            if collisions.resource_limited:
+                error = PlanError('Prop collision review exceeded its resource limit. Previous animation kept.')
+                error.review = report.to_dict()
+                raise error
         if not report.passed and not allow_experimental:
             issue = report.issues[0]
             error = PlanError(f'Motion review failed at frame {issue.frame}: {issue.kind.replace("_", " ")} '
@@ -813,13 +843,17 @@ def build_action_frames(handle, plan, progress=lambda fraction: None, allow_expe
             bone.rotation_mode = modes[bone.name]
             bone.matrix_basis = basis[bone.name]
         bpy.context.view_layer.update()
+        if object_review is not None:
+            from .object_collision import BlenderCollisionReview
+            if type(object_review) is BlenderCollisionReview:
+                object_review.discard()
         raise
 
 
 def build_action(handle, plan, progress=lambda fraction: None, allow_experimental=False, *,
-                 profile=None, continuations=()):
+                 profile=None, continuations=(), object_review=None):
     iterator = build_action_frames(handle, plan, progress, allow_experimental,
-                                   profile=profile, continuations=continuations)
+                                   profile=profile, continuations=continuations, object_review=object_review)
     try:
         while True:
             next(iterator)

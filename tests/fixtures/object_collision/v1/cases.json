@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {"id": "chair-leg", "kind": "chair", "part": "leg", "triangle": [[0.43, 0.43, 0.20], [0.45, 0.43, 0.20], [0.44, 0.45, 0.22]], "proxy": "front-right", "method": "triangle-clip"},
+    {"id": "back-panel", "kind": "chair", "part": "arm", "triangle": [[-0.8, -0.46, 0.7], [0.8, -0.46, 0.7], [0, -0.46, 1.2]], "proxy": "back", "method": "triangle-clip"},
+    {"id": "containment", "kind": "box", "part": "torso", "outer_half_extent": 2, "proxy": "body", "method": "closed-mesh-containment"},
+    {"id": "edge-crossing", "kind": "box", "part": "arm", "triangle": [[-1.0, 0, 0.4], [1.0, 0, 0.4], [0, 1.0, 0.4]], "proxy": "body", "method": "triangle-clip"},
+    {"id": "between-frames", "kind": "box", "part": "hand", "triangle": [[-1.5, 0, 0.4], [-1.4, 0.1, 0.4], [-1.4, 0, 0.5]], "delta": [2.8, 0, 0], "proxy": "body", "method": "triangle-clip"}
+  ]
+}

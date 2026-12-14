@@ -9,6 +9,7 @@ from mathutils import Quaternion, Vector
 
 from .. import scene_contracts as scene_data
 from ..movement_library.contracts import fail
+from .object_mesh import primitive_geometry
 
 
 _SNAPSHOT = 'avatar_prop_snapshot_v1'
@@ -34,9 +35,6 @@ _PALETTE = {
     'material.plum': (.40, .24, .38),
     'material.clay': (.57, .34, .29),
 }
-_RING = tuple((math.cos(math.tau * i / scene_data.RADIAL_SEGMENTS),
-               math.sin(math.tau * i / scene_data.RADIAL_SEGMENTS))
-              for i in range(scene_data.RADIAL_SEGMENTS))
 _PENDING = {}
 
 
@@ -63,41 +61,6 @@ class CandidateObjects:
 def _main_thread():
     if current_thread() is not main_thread():
         raise RuntimeError('Blender props must be managed on the main thread')
-
-
-def _geometry(part):
-    x, y = (value / 2 for value in part.dimensions[:2])
-    square = ((-x, -y), (x, -y), (x, y), (-x, y))
-    if part.kind == 'plane':
-        return tuple((a, b, 0) for a, b in square), ((0, 1, 2, 3),)
-    z = part.dimensions[2] / 2
-    if part.kind == 'box':
-        vertices = tuple((a, b, h) for h in (-z, z) for a, b in square)
-        return vertices, ((3, 2, 1, 0), (4, 5, 6, 7), *_quads(0, 4, 4))
-    n = len(_RING)
-    if part.kind == 'cylinder':
-        vertices = tuple((x * a, y * b, h) for h in (-z, z) for a, b in _RING)
-        return vertices, (tuple(reversed(range(n))), tuple(range(n, 2 * n)), *_quads(0, n, n))
-
-    intervals = scene_data.SPHERE_LATITUDE_INTERVALS
-    latitudes = tuple(math.pi * (i / intervals - .5) for i in range(1, intervals))
-    vertices = [(0, 0, -z)]
-    for angle in latitudes:
-        vertices.extend((x * math.cos(angle) * a, y * math.cos(angle) * b, z * math.sin(angle))
-                        for a, b in _RING)
-    north = len(vertices)
-    vertices.append((0, 0, z))
-    last_ring = north - n
-    faces = [(0, 1 + (i + 1) % n, 1 + i) for i in range(n)]
-    for start in range(1, last_ring, n):
-        faces.extend(_quads(start, start + n, n))
-    faces.extend((last_ring + i, last_ring + (i + 1) % n, north) for i in range(n))
-    return tuple(vertices), tuple(faces)
-
-
-def _quads(lower, upper, count):
-    return tuple((lower + i, lower + (i + 1) % count, upper + (i + 1) % count, upper + i)
-                 for i in range(count))
 
 
 def _material(key):
@@ -140,7 +103,7 @@ def _dispose(collection, objects=None):
 
 
 def _build_part(collection, spec, part):
-    vertices, faces = _geometry(part)
+    vertices, faces = primitive_geometry(part)
     mesh = bpy.data.meshes.new(part.part_id)
     obj = None
     try:
@@ -187,7 +150,7 @@ def _assert_part(obj, spec, part):
     if len(obj.material_slots) != 1 or obj.material_slots[0].material is None or (
             obj.material_slots[0].material.get(_MATERIAL) != part.material):
         fail('STALE_REVISION', f'Generated object {part.part_id} lost its palette material')
-    vertices, faces = _geometry(part)
+    vertices, faces = primitive_geometry(part)
     mesh = obj.data
     mesh.calc_loop_triangles()
     if (len(mesh.loop_triangles) != part.triangles or len(mesh.vertices) != len(vertices)
@@ -231,6 +194,23 @@ def _committed(scene):
 def scene_snapshot(scene):
     _main_thread()
     return _committed(scene)[1]
+
+
+def verify_collision_snapshot(scene, snapshot, candidate=None):
+    """Verify that collision acceleration describes the exact live or staged props."""
+    _main_thread()
+    collection, live, objects = _committed(scene)
+    if candidate is None:
+        if live != snapshot:
+            fail('STALE_REVISION', 'Collision review refers to an expired scene snapshot')
+        _check_geometry(_descriptions(live), objects)
+        return
+    if (_PENDING.get(scene.as_pointer()) is not candidate or collection != candidate._base_collection
+            or live != candidate._base or candidate.snapshot != snapshot
+            or candidate._collection.get(_SNAPSHOT) != scene_data.dumps(snapshot)):
+        fail('STALE_REVISION', 'Collision review refers to an expired object candidate')
+    _check_geometry(_descriptions(live), objects)
+    _check_geometry(candidate.descriptions, candidate.objects_by_part)
 
 
 def build_objects(scene, specs, *, base_revision, transaction_id):

@@ -51,7 +51,7 @@ Keep implementation contracts, project policies, stage documents and completion 
 
 ## Current work checkpoint
 
-Stage 13 object builder is complete for the validated scope. Stages 10–12 are complete for their validated scopes. Stage 09 capability retrieval is complete for the assigned trial. Stage 08 is paused with a partial receipt. Follow `to do/CURRENT-WORK.md` and `to do/stages/handoffs/RESUME-13.md`. Stage 13.1 awaits explicit assignment. Preserve current changes and frozen README.md. Store numbered-stage handoffs in `to do/stages/handoffs/RESUME-<stage>.md`.
+Stage 13.1 object collision review is complete for the validated scope. Stages 10–13 are complete for their validated scopes. Stage 09 capability retrieval is complete for the assigned trial. Stage 08 is paused with a partial receipt. Follow `to do/CURRENT-WORK.md` and `to do/stages/handoffs/RESUME-13.1.md`. Stage 14 awaits explicit assignment. Preserve current changes and frozen README.md. Store numbered-stage handoffs in `to do/stages/handoffs/RESUME-<stage>.md`.
 
 ## Maintenance and future handoffs
 

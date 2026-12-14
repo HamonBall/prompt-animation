@@ -164,5 +164,53 @@ The supported keys have the `material.` prefix. Their names are
 scenes. `obj.preview-seat` is reserved for the existing seat control. It
 uses the stool geometry, existing center and height, and the `seat`
 contact alias. Avatar meshes and other user scene content are outside the
-owned collection. Collision classification and prompt-to-object motion
-binding are separate downstream consumers.
+owned collection. Prompt-to-object motion binding is a downstream consumer.
+
+## Object collision review
+
+`avatar_app.blender.object_collision.prepare_collision_scene(snapshot)`
+prepares immutable bounds and oriented clipping planes for the exact
+convex primitive parts used by the Blender builder. Chairs and other
+assemblies are checked part by part. The cache key includes the versioned
+proxy, visible primitive transform and dimensions, and support surface.
+Rebuild for a different scene snapshot. External props need a separate
+verified collision representation.
+
+`review_object_collisions(samples, collision_scene, policy, *,
+interpolation='sampled', cancelled=...)` reviews the ordered evaluated
+skin samples. `review_swept_interval(previous, current, collision_scene,
+policy, *, interpolation='sampled')` also checks an isolated interval
+and its endpoints. A `CollisionSample` supplies its time in seconds,
+per-mesh world vertices and triangle indices, optional triangle part
+labels, and acquired contact records. Closed meshes use point containment
+where needed. Unclassified containment produces uncertainty. Open sheets
+can be declared with `SkinMesh.solid=False` when their intended meaning is
+surface geometry.
+
+A `CollisionPolicy` record allows at most 0.003 m commanded contact
+allowance, four bisections and 2,048 candidate pairs per interval. Swept
+clearance requires `interpolation='linear_vertices'` backed by the caller's
+actual continuous geometry, with matching topology and part labels. A
+sampled Blender bone action alone supplies no such guarantee. This returns
+`uncertified-motion-path` when props exist. The supported sweep tests
+conservative part and triangle bounds and bisects overlaps. If the bound
+still overlaps without a witness at the refinement limit, the result stays
+uncertain. Overflow reports `resource-limit`.
+
+A contact record identifies one authored skin patch, the support surface,
+the object version and the permitted anchor kind. Only its clipped region
+within that horizontal surface's contact allowance can pass. Other skin
+parts and other proxies remain active. Exact intersection witnesses carry
+the object part, method and time, with null distance and depth when those
+values were not measured.
+
+Pass `BlenderCollisionReview(prepared_scene, ...)` as the optional
+`object_review` to Blender's action build to review evaluated skin before
+publication. The adapter verifies its live or staged object snapshot. A
+normal motion review rejects both intersection and uncertainty. Experimental
+review may retain a labelled quality failure, while malformed data and
+resource overflow still abort. A failed or cancelled bake restores the
+prior action and discards a bound staged object candidate. The staged
+candidate remains the caller's responsibility after a successful motion
+review. Stage 14 owns automatic part labels, contact acquisition, interval
+certification for non-linear movements, and coordinated publication.
