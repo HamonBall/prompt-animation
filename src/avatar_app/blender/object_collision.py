@@ -61,6 +61,7 @@ class SkinMesh:
     triangles: np.ndarray
     parts: tuple[str, ...] = ()
     solid: bool = True
+    polygon_parts: tuple[str, ...] = ()
     _groups: tuple = field(init=False, repr=False)
 
     def __post_init__(self):
@@ -147,6 +148,8 @@ class _Shape:
     normals: np.ndarray
     offsets: np.ndarray
     surface: object
+    support_axes: np.ndarray | None = None
+    support_bounds: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -175,8 +178,15 @@ def _prepare_shape(proxy, part, surface):
     center = np.asarray(part.placement.position)
     world_vertices = np.asarray([rotate(orientation, point) for point in vertices]) + center
     normals = np.asarray([rotate(orientation, normal) for normal in normals])
+    support_axes = support_bounds = None
+    if surface is not None:
+        support_axes = _immutable([rotate(surface.placement.orientation, axis)
+                                  for axis in ((1, 0, 0), (0, 1, 0), (0, 0, 1))])
+        local = (world_vertices - surface.placement.position) @ support_axes.T
+        support_bounds = _immutable((local.min(axis=0), local.max(axis=0)))
     return _Shape(proxy, _immutable((world_vertices.min(axis=0), world_vertices.max(axis=0))),
-                  _immutable(center), _immutable(normals), _immutable(offsets + normals @ center), surface)
+                  _immutable(center), _immutable(normals), _immutable(offsets + normals @ center), surface,
+                  support_axes, support_bounds)
 
 
 def prepare_collision_scene(scene_snapshot):
@@ -206,29 +216,67 @@ def _near(points, bounds):
         points.min(axis=-2) <= bounds[1] + _EPS, axis=-1)
 
 
-def _allow(points, shape, part, contacts, policy):
+def _support_match(shape, part, contacts):
     surface = shape.surface
-    if (surface is None or surface.contact_capability != 'horizontal_top'
-            or not any(contact.part == part and contact.surface_id == surface.surface_id
-                       and contact.object_version == surface.object_version
-                       and contact.anchor in surface.anchor_kinds for contact in contacts)):
+    return (surface is not None and surface.contact_capability == 'horizontal_top'
+            and any(contact.part == part and contact.surface_id == surface.surface_id
+                    and contact.object_version == surface.object_version
+                    and contact.anchor in surface.anchor_kinds for contact in contacts))
+
+
+def _allow(points, shape, part, contacts, policy, padding=None):
+    if not _support_match(shape, part, contacts):
         return False
+    surface = shape.surface
     # A caller labels only the actual acquired skin patch with this part ID.
     # Everything else, even skin on the same anatomical limb, remains checked.
-    q = surface.placement.orientation
-    axes = np.asarray([rotate(q, axis) for axis in ((1, 0, 0), (0, 1, 0), (0, 0, 1))])
-    local = (points - surface.placement.position) @ axes.T
-    if np.min(local[:, 2]) < -policy.contact_tolerance_m - _EPS:
+    local = (points - surface.placement.position) @ shape.support_axes.T
+    pad = 0. if padding is None else padding
+    minimum = (_swept_support_height(local, shape.support_bounds, pad) if padding is not None
+               else float(local[:, 2].min()))
+    if minimum < -policy.contact_tolerance_m - _EPS:
         return False
     if surface.region == 'disk':
-        return bool(np.all(np.linalg.norm(local[:, :2], axis=1) <= surface.size[0] / 2 + _EPS))
-    return bool(np.all(np.abs(local[:, :2]) <= np.asarray(surface.size) / 2 + _EPS))
+        return bool(np.all(np.linalg.norm(local[:, :2], axis=1) + pad <= surface.size[0] / 2 + _EPS))
+    half_size = np.asarray(surface.size) / 2
+    if padding is None:
+        return bool(np.all(np.abs(local[:, :2]) <= half_size + _EPS))
+    # Only the intersection with the prop can touch it. Bound that intersection
+    # in the support frame, retaining the exclusion behind a chair's seat.
+    low = np.maximum((local[:, :2] - pad[:, None]).min(axis=0), shape.support_bounds[0, :2])
+    high = np.minimum((local[:, :2] + pad[:, None]).max(axis=0), shape.support_bounds[1, :2])
+    return bool(np.all(low >= -half_size - _EPS) and np.all(high <= half_size + _EPS))
+
+
+def _swept_support_height(points, bounds, padding):
+    """Lower bound on swept height over the prop's horizontal footprint."""
+    pad = float(np.max(padding))
+    minimum = float(points[:, 2].min()) - pad
+    for axis in (0, 1):
+        x, z = points[:, axis], points[:, 2]
+        low, high = bounds[0, axis] - pad, bounds[1, axis] + pad
+        inside = (x >= low) & (x <= high)
+        height = float(z[inside].min(initial=np.inf))
+        # A convex hull clipped by this strip can attain its lowest point
+        # at a vertex or where a hull edge meets one of the two limits.
+        for edge in (low, high):
+            left, right = np.flatnonzero(x < edge), np.flatnonzero(x > edge)
+            if len(left) and len(right):
+                a, b = np.ix_(left, right)
+                u = (edge - x[a]) / (x[b] - x[a])
+                height = min(height, float((z[a] + u * (z[b] - z[a])).min()))
+        minimum = max(minimum, height - pad)
+    return minimum
 
 
 def _clip(triangle, shape):
     """Clip the entire skin triangle, including crossings with all vertices outside."""
+    return clip_half_spaces(triangle, shape.normals, shape.offsets)
+
+
+def clip_half_spaces(triangle, normals, offsets):
     polygon = list(triangle)
-    for normal, offset in zip(shape.normals, shape.offsets, strict=True):
+    for normal, offset in zip(normals, offsets, strict=True):
         previous = polygon[-1]
         d_prev = previous @ normal - offset
         clipped = []
@@ -268,6 +316,12 @@ def _contains_center(mesh, triangles, center):
     if not mesh.solid or not np.all(_near(triangles.reshape(-1, 3), (center, center))):
         return False
     if not _closed_topology(mesh.triangles.tobytes()):
+        # A complete line that misses the skin cannot lie inside any volume
+        # enclosed by that skin. Prove the miss with triangle projections.
+        low, high = triangles.min(axis=1), triangles.max(axis=1)
+        near = (low <= center + _EPS) & (high >= center - _EPS)
+        if any(not np.any(near[:, a] & near[:, b]) for a, b in ((0, 1), (0, 2), (1, 2))):
+            return False
         return None
     directions = ((1., .173, .387), (-.316, 1., .158), (.221, -.419, 1.))
     results = {_ray_parity(center, triangles, np.asarray(direction)) for direction in directions} - {None}
@@ -410,6 +464,15 @@ def review_object_collisions(evaluated_motion, collision_scene, policy=Collision
 
 
 def _review_samples(evaluated_motion, collision_scene, policy, cancelled, interval_review):
+    review = _review_sample_frames(evaluated_motion, collision_scene, policy, cancelled, interval_review)
+    try:
+        while True:
+            next(review)
+    except StopIteration as completed:
+        return completed.value
+
+
+def _review_sample_frames(evaluated_motion, collision_scene, policy, cancelled, interval_review):
     previous = None
     issues = []
     count = intervals = issue_count = pairs = refinements = 0
@@ -439,6 +502,7 @@ def _review_samples(evaluated_motion, collision_scene, policy, cancelled, interv
                 issues.append(issue)
             elif issue.classification == 'definite' and issues[-1].classification != 'definite':
                 issues[-1] = issue
+        yield count
     if not count:
         c.fail('INVALID_PARAMETER', 'Collision review needs at least one evaluated pose')
     return CollisionReport(tuple(issues), Coverage(count, intervals, pairs, refinements), issue_count, limited)
@@ -446,6 +510,7 @@ def _review_samples(evaluated_motion, collision_scene, policy, cancelled, interv
 
 def _bounded_flags(previous, current, bounds, span, scene, policy, work):
     interval = previous.time_s, current.time_s
+    common = tuple(contact for contact in previous.contacts if contact in current.contacts)
     flags = None
     if len(previous.meshes) != len(bounds) or len(current.meshes) != len(bounds):
         return _issue(scene._shapes[0], interval, 'body', 'uncertified-motion-path')
@@ -470,6 +535,7 @@ def _bounded_flags(previous, current, bounds, span, scene, policy, work):
                 continue
             if not _charge(work, policy):
                 return _issue(shape, interval, bound.mesh_id, 'resource-limit')
+            labelled = len(left.polygon_parts) == len(faces) and left.polygon_parts == right.polygon_parts
             for index in nearby:
                 # Project the two endpoint hulls and outward vertex balls.
                 # One separating plane suffices to exclude this face's sweep.
@@ -477,6 +543,15 @@ def _bounded_flags(previous, current, bounds, span, scene, policy, work):
                 planes = shape.normals.T
                 if np.any(np.all(np.minimum(left.vertices[vertices] @ planes, right.vertices[vertices] @ planes)
                                  - pad[vertices, None] > shape.offsets + _EPS, axis=0)):
+                    continue
+                points = np.concatenate((left.vertices[vertices], right.vertices[vertices]))
+                radii = np.tile(pad[vertices], 2)
+                if shape.support_bounds is not None:
+                    local = (points - shape.surface.placement.position) @ shape.support_axes.T
+                    if _swept_support_height(local, shape.support_bounds, radii) > shape.support_bounds[1, 2] + _EPS:
+                        continue
+                if labelled and _allow(
+                    points, shape, left.polygon_parts[index], common, policy, radii):
                     continue
                 flags = _issue(shape, interval, bound.mesh_id, 'swept-refinement-limit')
                 break
@@ -489,8 +564,7 @@ def _bisect_blender(previous, current, first_frame, last_frame, bounds, scene, p
         return flag
     work[1] += 1
     middle_frame = (first_frame + last_frame) / 2
-    # Common acquired supports suppress a subframe witness only in its declared
-    # patch. This does not certify continuous contact or skip the sweep.
+    # Common acquired support also applies at subframes of the same hold.
     contacts = tuple(contact for contact in previous.contacts if contact in current.contacts)
     middle = sample(middle_frame, contacts)
     found = _static(middle, scene, policy, work)
@@ -534,7 +608,18 @@ def capture_blender_sample(handle, time_s, *, contacts=(), part_labels=None):
             mesh.loop_triangles.foreach_get('vertices', triangles)
             triangles = triangles.reshape(-1, 3)
             labels = part_labels(obj, mesh) if part_labels else ()
-            meshes.append(SkinMesh(f'avatar.mesh.{index}', world, triangles, labels))
+            polygon_parts = ()
+            if labels and len(labels) == len(mesh.loop_triangles):
+                by_polygon = [None] * len(mesh.polygons)
+                for triangle, label in zip(mesh.loop_triangles, labels, strict=True):
+                    i = triangle.polygon_index
+                    if by_polygon[i] is None:
+                        by_polygon[i] = label
+                    elif by_polygon[i] != label:
+                        by_polygon[i] = 'body'
+                polygon_parts = tuple(part or 'body' for part in by_polygon)
+            meshes.append(SkinMesh(f'avatar.mesh.{index}', world, triangles, labels,
+                                   polygon_parts=polygon_parts))
         finally:
             evaluated.to_mesh_clear()
     return CollisionSample(time_s, tuple(meshes), contacts)
@@ -548,8 +633,34 @@ class BlenderCollisionReview:
     part_labels: object = None
     contacts_at: object = None
     cancelled: object = lambda: False
+    publish_candidate: bool = False
+    measured_contact: tuple[str, str, AcquiredSupport] | None = None
+
+    def contacts_for(self, snapshot):
+        anchor, surface, contact = self.measured_contact
+        if anchor in snapshot.active_contacts and any(
+                item.anchor_id == anchor and item.surface_id == surface for item in snapshot.contact_anchors):
+            return (contact,)
+        return ()
+
+    def publish(self, scene):
+        from .objects import commit_candidate_objects, verify_collision_snapshot
+
+        if self.cancelled():
+            raise InterruptedError('Object interaction cancelled')
+        verify_collision_snapshot(scene, self.collision_scene.snapshot, self.candidate)
+        if self.candidate is not None:
+            commit_candidate_objects(self.candidate)
 
     def __call__(self, handle, count, fps):
+        review = self.frames(handle, count, fps)
+        try:
+            while True:
+                next(review)
+        except StopIteration as completed:
+            return completed.value
+
+    def frames(self, handle, count, fps, *, baked_supports=None):
         from .collision_bounds import BlenderSweepBounds, UncertifiedPath
         from .objects import verify_collision_snapshot
 
@@ -567,7 +678,9 @@ class BlenderCollisionReview:
 
         def capture():
             for position in range(1, count + 1):
-                yield capture_at(position, self.contacts_at(position) if self.contacts_at else ())
+                contacts = baked_supports(position) if baked_supports else (
+                    self.contacts_at(position) if self.contacts_at else ())
+                yield capture_at(position, contacts)
 
         try:
             certificate = None
@@ -587,7 +700,8 @@ class BlenderCollisionReview:
                 return _bisect_blender(previous, current, index + 1, index + 2, bounds, self.collision_scene,
                                        self.policy, work, capture_at)
 
-            report = _review_samples(capture(), self.collision_scene, self.policy, self.cancelled, interval)
+            report = yield from _review_sample_frames(capture(), self.collision_scene, self.policy,
+                                                      self.cancelled, interval)
             verify_collision_snapshot(scene, self.collision_scene.snapshot, self.candidate)
             return report
         finally:

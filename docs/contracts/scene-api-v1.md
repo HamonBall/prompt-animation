@@ -119,11 +119,14 @@ assemblies, and chair requests with `sit on` or `use`. An indefinite
 chair if none exists. `Use this chair` requires a selected chair and
 `use chair obj.<id>` resolves that exact registered ID. Multiple unqualified
 matches, missing explicit references and unusable seats raise contract
-errors. An explicit simple-room request is retained with an
+errors. `Put your left hand on the table` binds a table's horizontal
+top and preserves the chosen side. A hand request without a side uses
+the right hand. An explicit simple-room request is retained with an
 `unsupported` binding and no patch additions. Motion-only and metaphor
 clauses do not supply object authorization. Creation defaults to the world
-origin with the default material. Prompt-driven arrangement, collision review
-and motion binding remain downstream work. The existing
+origin with the default material in the plain-data resolver. The Blender
+interaction adapter places proposed chairs and explicitly requested tables
+relative to the avatar. The existing
 `interpret_action` floor and preview-seat behavior remains available.
 
 ## Blender builder
@@ -234,5 +237,25 @@ review may retain a labelled quality failure, while malformed data and
 resource overflow still abort. A failed or cancelled bake restores the
 prior action and discards a bound staged object candidate. The staged
 candidate remains the caller's responsibility after a successful motion
-review. Stage 14 owns automatic part labels, continuous support acquisition
-for contact spans, and coordinated publication.
+review unless the reviewer requests coordinated publication.
+
+## Object-dependent motion
+
+The Avatar prompt path binds a supported chair sit or table palm acquisition
+against the versioned prop and resolved top before compilation. It sends the
+same geometry to the support solver and full-prop reviewer. A staged chair
+appears when the checked action publishes. Explicit prop-only requests publish
+independently and leave the previous action in place.
+
+The contact allowance applies to the matching version, top region and
+calibrated skin patch. Blender sweeps retain the original polygon labels.
+When both ends of a certified interval hold the same support, the swept
+polygon's displacement bound must remain within the contact depth where
+it can intersect the support. Other parts and all chair legs and backs
+remain in the review. An unresolved interval prevents publication.
+
+Supported gestures and recipe corrections use the object's measured
+contact and recheck geometry and collision clearance. A changed bound
+object requires a new interaction. Open skin can clear a containment
+query when a complete line through the prop center is provably disjoint
+from the skin. Other open-volume containment ambiguities remain uncertain.

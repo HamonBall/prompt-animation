@@ -243,6 +243,19 @@ class SceneContractsTests(unittest.TestCase):
         self.assert_code('UNRESOLVED_SURFACE', interpret_scene_request, 'use this chair',
                          replace(snapshot, objects=(tilted,)), 'tilted')
 
+    def test_table_hand_binding_preserves_side_identity_and_version(self):
+        table = replace(prop('table'), version=3)
+        snapshot = scene.SceneSnapshot(4, (table,), table.object_id)
+        plan = interpret_scene_request('Put my left hand on this table while looking right', snapshot, 'palm')
+        request, = plan.requests
+        binding, = plan.bindings
+        self.assertEqual((request.hand_side, request.support_anchor), ('left', 'palm'))
+        self.assertEqual(binding.object_ref, scene.ObjectVersionRef(table.object_id, 3))
+        self.assertEqual(binding.surface_id, scene.describe_object(table).surfaces[0].surface_id)
+        self.assertEqual(plan.patch.add, ())
+        self.assert_code('UNKNOWN_ID', interpret_scene_request, 'Place a hand on the table',
+                         scene.SceneSnapshot(0), 'missing-table')
+
 
 if __name__ == '__main__':
     unittest.main()

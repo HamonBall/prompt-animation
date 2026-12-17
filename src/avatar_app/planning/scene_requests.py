@@ -1,4 +1,4 @@
-"""Narrow planner requests for explicit scene additions and chair interactions."""
+"""Narrow planner requests for explicit scene additions and horizontal support."""
 from dataclasses import dataclass
 from hashlib import sha256
 import re
@@ -15,6 +15,11 @@ _CHAIR = re.compile(
     r'(?:please\s+)?(?P<verb>sit(?:\s+down)?\s+on|use)\s+'
     r'(?:(?P<article>a|the|this|that)\s+)?chair'
     rf'(?:\s+(?P<id>{scene.OBJECT_ID_PATTERN}))?(?:\s+slowly)?', re.I)
+_TABLE = re.compile(
+    r'(?:please\s+)?(?:put|place|rest)\s+(?:(?:your|my|a|the)\s+)?'
+    r'(?:(?P<side>left|right)\s+)?hand\s+on\s+'
+    r'(?:(?P<article>a|the|this|that)\s+)?table'
+    rf'(?:\s+(?P<id>{scene.OBJECT_ID_PATTERN}))?', re.I)
 _DEFAULT_DIMENSIONS = {
     'box': (.5, .5, .5), 'plane': (1., 1.), 'sphere': (.5, .5, .5), 'cylinder': (.5, .5, .5),
     'chair': (.46, .46, .86), 'stool': (.42, .42, .46), 'table': (1.2, .7, .74), 'platform': (1., 1., .2),
@@ -36,8 +41,17 @@ class SceneRequest(c.Record):
             c.fail('INVALID_PARAMETER', 'An explicit object reference needs exactly one object ID')
         if self.intent == 'scene_add' and self.reference != 'new':
             c.fail('INVALID_PARAMETER', 'An addition must request a new prop')
-        if self.intent == 'interaction' and (self.kind != 'chair' or self.reference == 'new'):
-            c.fail('INVALID_PARAMETER', 'V1 interaction requests resolve a chair')
+        if self.intent == 'interaction' and (self.kind not in ('chair', 'table') or self.reference == 'new'):
+            c.fail('INVALID_PARAMETER', 'Horizontal support requests resolve an existing or proposed chair or table')
+
+    @property
+    def support_anchor(self):
+        return 'pelvis' if self.kind == 'chair' else 'palm'
+
+    @property
+    def hand_side(self):
+        match = _TABLE.fullmatch(self.clause)
+        return (match['side'] or 'right').lower() if match else None
 
 
 @dataclass(frozen=True)
@@ -58,33 +72,40 @@ class SceneRequestPlan(c.Record):
 def _request(clause_id, clause):
     if match := _ADD.fullmatch(clause):
         return SceneRequest(clause_id, clause, 'scene_add', match[1].lower(), 'new', None)
-    if match := _CHAIR.fullmatch(clause):
+    chair = _CHAIR.fullmatch(clause)
+    if match := chair or _TABLE.fullmatch(clause):
         article = (match['article'] or '').lower()
         if match['id'] is not None:
             reference = 'id'
         elif article in ('this', 'that'):
             reference = 'selected'
-        elif article == 'a' and match['verb'].lower().startswith('sit'):
+        elif article == 'a' and chair and chair['verb'].lower().startswith('sit'):
             reference = 'if_missing'
         else:
             reference = 'existing'
-        return SceneRequest(clause_id, clause, 'interaction', 'chair', reference, match['id'])
+        return SceneRequest(clause_id, clause, 'interaction', 'chair' if chair else 'table',
+                            reference, match['id'])
     return None
 
 
-def _chair(request, objects, selected_object_id):
+def has_support_intent(clauses):
+    return any(request.kind in ('chair', 'table')
+               for key, clause in clauses.items() if (request := _request(key, clause)) is not None)
+
+
+def _support_object(request, objects, selected_object_id):
     if request.reference in ('id', 'selected'):
         explicit_id = request.object_id if request.reference == 'id' else selected_object_id
-        candidates = tuple(item for item in objects if item.object_id == explicit_id and item.kind == 'chair')
+        candidates = tuple(item for item in objects if item.object_id == explicit_id and item.kind == request.kind)
     else:
-        candidates = tuple(item for item in objects if item.kind == 'chair')
+        candidates = tuple(item for item in objects if item.kind == request.kind)
     if len(candidates) == 1:
         return candidates[0]
     if not candidates and request.reference == 'if_missing':
         return None
     if candidates:
-        c.fail('CONSTRAINT_CONFLICT', 'Specify which existing chair to use')
-    c.fail('UNKNOWN_ID', 'The requested chair is unavailable in this scene snapshot')
+        c.fail('CONSTRAINT_CONFLICT', f'Specify which existing {request.kind} to use')
+    c.fail('UNKNOWN_ID', f'The requested {request.kind} is unavailable. Add a {request.kind} or select an existing one.')
 
 
 def resolve_scene_requests(clauses, snapshot: scene.SceneSnapshot, transaction_id: c.ID) -> SceneRequestPlan:
@@ -97,7 +118,8 @@ def resolve_scene_requests(clauses, snapshot: scene.SceneSnapshot, transaction_i
             bindings.append(SceneBinding(request.clause_id, 'unsupported', None, None))
             continue
         interaction = request.intent == 'interaction'
-        spec = _chair(request, (*snapshot.objects, *additions), snapshot.selected_object_id) if interaction else None
+        spec = _support_object(request, (*snapshot.objects, *additions),
+                               snapshot.selected_object_id) if interaction else None
         if spec is None:
             digest = sha256(f'{transaction_id}/{request.clause_id}'.encode()).hexdigest()[:24]
             spec = scene.ObjectSpec(f'obj.{request.kind}.{digest}', 1, request.kind, _DEFAULT_DIMENSIONS[request.kind],
@@ -105,8 +127,8 @@ def resolve_scene_requests(clauses, snapshot: scene.SceneSnapshot, transaction_i
                                     scene.RequestProvenance((request.clause_id,), request.intent))
             additions.append(spec)
         surface = scene.describe_object(spec).surfaces[0] if interaction else None
-        if surface is not None and 'pelvis' not in surface.anchor_kinds:
-            c.fail('UNRESOLVED_SURFACE', 'The requested chair does not have a horizontal seat')
+        if surface is not None and request.support_anchor not in surface.anchor_kinds:
+            c.fail('UNRESOLVED_SURFACE', f'The requested {request.kind} lacks a compatible horizontal support')
         bindings.append(SceneBinding(
             request.clause_id, 'proposed' if spec in additions else 'existing',
             scene.ObjectVersionRef(spec.object_id, spec.version), surface.surface_id if surface else None))

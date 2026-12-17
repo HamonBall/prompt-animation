@@ -19,6 +19,7 @@ from ..planning.action_interpreter import PlannedRecipe, RecipeContext, recipe_o
 from ..planning.routes import select_common_foundation
 from ..pose import PosePlan
 from .foot_mechanics import calibrate_feet
+from .interactions import ObjectSupportBinding, head_turn_angle, head_turn_instance
 from .motion import build_action_frames
 from .rig_profile import calibrate_joint_frames, capture_floor_entry
 from .support_mechanics import calibrate_support
@@ -41,6 +42,7 @@ class RecipePlayback:
     action_uid: int
     previous_revision: int | None
     comparison: dict | None
+    object_support: ObjectSupportBinding | None = None
 
 
 @dataclass(frozen=True)
@@ -86,6 +88,29 @@ def ensure_playback(handle, playback, current):
     if (current is None or playback.segments[-1].revision != current.revision
             or action is None or action.session_uid != playback.action_uid):
         c.fail('STALE_REVISION', 'The reviewed playback changed. Submit the request again.')
+    if playback.object_support is not None:
+        playback.object_support.verify(handle)
+
+
+def plan_supported_gesture(handle, text, current, playback):
+    if playback is None or playback.object_support is None:
+        return None
+    clause = text.strip().lower().rstrip('.!?').removeprefix('now ').removeprefix('append ')
+    angle = head_turn_angle(clause)
+    if angle is None:
+        return None
+    ensure_playback(handle, playback, current)
+    profile = playback.segments[-1].profile
+    entry = replace(playback.measurements[-1], revision=current.revision + 1)
+    instance = head_turn_instance('request', angle)
+    recipe = c.MotionRecipe('recipe.supported-head-turn', profile.avatar_id, profile.version,
+                           entry.revision, 'append', (instance,), (), (), (), None,
+                           (c.ClauseCoverage('request', clause, 'fulfilled', (instance.instance_id,)),))
+    surfaces = tuple(handle.surfaces)
+    catalog = catalog_for_profile(profile)
+    resolved = compose_recipe(recipe, entry, profile, surfaces, catalog)
+    motion = compile_recipe(resolved, entry, profile, surfaces=surfaces, catalog=catalog)
+    return PlannedRecipe(resolved, motion, profile, 'grounded')
 
 
 def prepare_preview_request(handle, candidate, current, playback=None):
@@ -180,9 +205,11 @@ def bind_foundation(handle, selection, profile, *, revision, entry=None):
 
 def recipe_playback(prepared, result):
     previous_revision = None
+    object_support = result.get('interaction_binding')
     if isinstance(prepared, RecipeChange):
         segments = result['recipe_segments']
         previous_revision = prepared.base.segments[-1].revision
+        object_support = prepared.base.object_support
     elif isinstance(prepared, PlannedRecipe):
         segments = (prepared,)
     elif isinstance(prepared, BoundFoundation) and prepared.source is not None:
@@ -190,10 +217,11 @@ def recipe_playback(prepared, result):
     else:
         return None
     return RecipePlayback(segments, result['measurements'], result['action'], result['action_uid'],
-                          previous_revision, result.get('comparison'))
+                          previous_revision, result.get('comparison'), object_support)
 
 
-def request_frames(handle, candidate, progress=lambda fraction: None, *, approximate=False, revision=None):
+def request_frames(handle, candidate, progress=lambda fraction: None, *, approximate=False, revision=None,
+                   cancelled=lambda: False):
     """Share the synchronous and modal bake entry for existing plans and bound recipes."""
     if isinstance(candidate, RecipeChange):
         first, *following = candidate.segments
@@ -230,9 +258,12 @@ def request_frames(handle, candidate, progress=lambda fraction: None, *, approxi
             return bind
 
         def bake_change():
+            binding = candidate.base.object_support
+            reviewer = binding.reviewer(handle, binding.verify(handle), cancelled) if binding else None
             result = yield from build_action_frames(handle, first.motion, progress, profile=first.profile,
                 continuations=tuple(map(continuation, following)), compare_candidate=verify,
-                retain_measurements=True, from_start=True, time_scale=first.time_scale)
+                retain_measurements=True, from_start=True, time_scale=first.time_scale, object_review=reviewer,
+                support_height=reviewer.part_labels.height if reviewer else None)
             result['recipe_segments'] = tuple(rebound)
             return result
 

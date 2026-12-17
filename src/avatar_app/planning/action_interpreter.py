@@ -116,6 +116,15 @@ def interpret_scene_request(text, snapshot, transaction_id):
                                   snapshot, transaction_id)
 
 
+def support_request_clauses(text):
+    from .scene_requests import has_support_intent
+
+    if not isinstance(text, str) or not text.strip() or len(text) > 2000:
+        return None
+    clauses = _request_clauses(text, boundary=_SCENE_CLAUSE_BOUNDARY)
+    return clauses if has_support_intent(clauses) else None
+
+
 def _explicit_count(text):
     counts = set()
     for match in _COUNT.finditer(text):

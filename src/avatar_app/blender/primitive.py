@@ -1,5 +1,6 @@
 """Typed-fragment rig adapter used by the existing motion baking transaction."""
 import math
+from dataclasses import replace
 import bpy
 from mathutils import Matrix, Quaternion, Vector
 
@@ -29,22 +30,34 @@ ANGULAR_CHAINS=('head','neck','torso','spine.mid','spine.upper','left.clavicle',
 
 
 class FragmentAdapter:
-    def __init__(self,handle,motion,profile, *, time_scale=1):
+    def __init__(self,handle,motion,profile, *, time_scale=1, resolved_surfaces=None, support_height=None):
         if type(profile) is not c.AvatarProfile:
             c.fail('INVALID_PARAMETER','ExecutableMotion requires its calibrated profile')
         rp._binding(handle,profile)
         validate_snapshot(motion.entry_snapshot,profile)
+        if (support_height is not None and any(event.surface_id != 'floor' for event in motion.contact_events)
+                and all(event.target_world_v1 is None and not event.acquire_s and not event.release_s
+                        for event in motion.contact_events)):
+            held = {(anchor.anchor_id, anchor.surface_id): anchor.position
+                    for anchor in motion.entry_snapshot.contact_anchors
+                    if anchor.frame == 'world' and anchor.anchor_id in motion.entry_snapshot.active_contacts}
+            if any((event.anchor_id, event.surface_id) not in held for event in motion.contact_events):
+                c.fail('ENTRY_MISMATCH', 'The gesture needs the measured object and floor holds at entry')
+            motion = replace(motion, contact_events=tuple(
+                replace(event, target_world_v1=held[event.anchor_id, event.surface_id])
+                for event in motion.contact_events))
         check_goal_coverage(motion.goal_checks,motion.duration_s,motion.fps)
         if motion.loop is not None and motion.recipe_activation_v1 is None:
             c.fail('UNSUPPORTED_GOAL','Single-fragment execution does not expand loops')
         self.handle,self.motion,self.profile=handle,motion,profile
+        self.support_height = support_height
         self.cursor=ExecutionCursor()
         self.controls={v.id:v for v in profile.controls}
         self.joints={v.semantic_id:v for v in profile.rest_to_semantic_mappings}
         self.limits={v.control_id:v for v in profile.joint_limits}
         self.owned={self.controls[t.control_id].chain for t in motion.tracks if t.control_id in self.controls}
         self.owned.update(supporting_chains(t.control_id for t in motion.tracks))
-        surfaces={s.name:s for s in handle.surfaces}
+        surfaces={s.name:s for s in (handle.surfaces if resolved_surfaces is None else resolved_surfaces)}
         surfaces.setdefault('floor',Surface())
         self.activation_surfaces = tuple(surfaces.values())
         if motion.recipe_surfaces_v1 is not None and motion.recipe_surfaces_v1 != recipe_surface_snapshot(self.activation_surfaces):
@@ -161,9 +174,18 @@ class FragmentAdapter:
                               and {event.anchor_id for event in motion.contact_events} == set(CRAWL_ANCHORS)
                               and track_ids == {'pelvis.position', *CRAWL_ENDPOINTS})
         from ..movement_library.patterns import has_alternating_step_support
+        non_floor = tuple(event for event in motion.contact_events if event.surface_id != 'floor')
+        object_gesture = (support_height is not None and len(non_floor) == 1
+                          and all(self.controls[id].chain in ('head', 'neck') for id in track_ids)
+                          and all(event.anchor_id in SOLE_ANCHORS for event in motion.contact_events
+                                  if event.surface_id == 'floor'))
+        self.stationary_object_support = object_gesture and all(
+            event.anchor_id in motion.entry_snapshot.active_contacts and not event.acquire_s and not event.release_s
+            and event.interval == c.TimeInterval(0, motion.duration_s) for event in motion.contact_events)
         coordinated_support = self.fixed_support and (four_point_support or self.knee_crawl or self.tracked_body_contact or has_step_support(
             motion.entry_snapshot, motion.contact_events, support_controls, motion.duration_s)
-            or has_alternating_step_support(support_motion, support_controls) or has_running_support(motion, track_ids))
+            or has_alternating_step_support(support_motion, support_controls) or has_running_support(motion, track_ids)
+            or object_gesture)
         if self.fixed_support and (profile.version != 8
                                    or any(event.target_world_v1 is None for event in motion.contact_events)
                                    or (track_ids - {'pelvis.position'} and not coordinated_support)):
@@ -567,14 +589,29 @@ class FragmentAdapter:
             side=event.anchor_id.split('.')[0]
             position=Vector(rp.measure_endpoint(h,p,event.anchor_id))
             if self.fixed_support:
+                if self.stationary_object_support:
+                    surface = self.fixed_surfaces[event.surface_id]
+                    if event.anchor_id in BODY_ANCHORS:
+                        position = body_contact_point(h, p, event.anchor_id, surface, height_at=self.support_height)
+                    errors[event.anchor_id] = (Vector(event.target_world_v1) - position).length
+                    fixed_anchors.append(c.ContactAnchor(event.anchor_id, event.surface_id, event.target_world_v1,
+                                                         'world', 'metre'))
+                    if event.anchor_id in PALM_ANCHORS + BODY_ANCHORS:
+                        skin_support[event.anchor_id] = surface
+                    continue
                 acquire = min(1, (time_s - event.interval.start_s) / event.acquire_s) if event.acquire_s else 1
                 release = min(1, (event.interval.end_s - time_s) / event.release_s) if event.release_s else 1
                 weight = contact_ease(min(acquire, release))
                 if event.anchor_id in BODY_ANCHORS:
                     surface = self.fixed_surfaces[event.surface_id]
                     shift = Vector(event.target_world_v1) - position
-                    position = body_contact_point(h, p, event.anchor_id, surface, offset_xy=tuple(shift[:2]))
+                    position = body_contact_point(h, p, event.anchor_id, surface, offset_xy=tuple(shift[:2]),
+                                                  height_at=self.support_height)
                 goal = position.lerp(Vector(event.target_world_v1), weight)
+                if self.support_height and event.surface_id != 'floor' and event.anchor_id in BODY_ANCHORS:
+                    # Preserve a sub-tolerance skin offset for the approach and
+                    # the hold. The declared anchor remains on the actual top.
+                    goal.z += .0008 * weight
                 if self.body_support and not self.tracked_body_contact and event.anchor_id in FOOT_ANCHORS and release < 1:
                     # The new body contact lowers the pelvis. Author a small
                     # released-foot lift instead of dragging its rest pose
@@ -582,7 +619,8 @@ class FragmentAdapter:
                     goal = Vector(event.target_world_v1) + Vector((0, 0, .04 * (1 - weight)))
                 if event.anchor_id in PALM_ANCHORS and weight > 1e-8:
                     from .support_mechanics import apply_palm
-                    goal = apply_palm(self, side, event.target_world_v1, weight)
+                    approach = min(acquire, release) if self.support_height and event.surface_id != 'floor' else None
+                    goal = apply_palm(self, side, event.target_world_v1, weight, approach_phase=approach)
                 elif self.knee_crawl and event.anchor_id in BODY_ANCHORS:
                     if min(acquire, release) >= 1 - 1e-9:
                         errors[event.anchor_id] = (Vector(event.target_world_v1) - position).length
@@ -634,13 +672,14 @@ class FragmentAdapter:
             event, goal = body_goal
             surface = self.fixed_surfaces[event.surface_id]
             for _ in range(2):
-                delta = goal - body_contact_point(h, p, event.anchor_id, surface)
+                delta = goal - body_contact_point(h, p, event.anchor_id, surface, height_at=self.support_height)
                 if delta.length <= .0005:
                     break
                 self._translate_pelvis(delta)
                 for foot_event, foot_goal in foot_goals:
                     self._fixed_foot(foot_event, foot_goal)
-            errors[event.anchor_id] = (goal - body_contact_point(h, p, event.anchor_id, surface)).length
+            errors[event.anchor_id] = (goal - body_contact_point(h, p, event.anchor_id, surface,
+                                                               height_at=self.support_height)).length
             for foot_event, foot_goal in foot_goals:
                 point = Vector(rp.measure_endpoint(h, p, foot_event.anchor_id))
                 errors[foot_event.anchor_id] = (foot_goal - point).length
@@ -666,7 +705,9 @@ class FragmentAdapter:
             from .geometry import support_skin_height
             from .support_mechanics import support_part
             for anchor, surface in skin_support.items():
-                gap = abs(support_skin_height(h, support_part(anchor), surface) - surface.height)
+                height = (self.support_height(h, anchor, surface, (0., 0.)) if self.support_height
+                          else support_skin_height(h, support_part(anchor), surface))
+                gap = abs(height - surface.height)
                 if not math.isfinite(gap):
                     c.fail('ENTRY_MISMATCH', 'No contact skin lies over the acquired support surface',
                            details={'anchor_id': anchor})
@@ -756,7 +797,7 @@ class FragmentAdapter:
         if self.moves_root or self.fixed_support:
             from .geometry import seat_penetration
             sample['surfaces'] = {surface.name: seat_penetration(h, surface)
-                                  for surface in h.surfaces if surface.name != 'floor' and surface.size}
+                                  for surface in self.activation_surfaces if surface.name != 'floor' and surface.size}
         if self.moves_root:
             sample['rotations']['object_root'] = h.rig.matrix_world.to_quaternion()
         if p.version in (6,7,8) and 'finger_v1:bind_palm_axes_three_joint_digits' in p.calibration_provenance.evidence:

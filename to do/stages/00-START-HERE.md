@@ -1,7 +1,7 @@
 # Numbered execution stages — start here
 
 Stages 01–07 are complete, including optional 05.3b.
-Stage 13.1 is complete for the validated scope. See the [Stage 13.1 handoff](handoffs/RESUME-13.1.md). Stage 14 awaits explicit assignment. Stages 10–13 are complete for their validated scopes. Stage 09 is complete for the assigned trial. Stage 08 remains partial.
+Stage 14 is complete for the validated scope. See the [Stage 14 handoff](handoffs/RESUME-14.md). Stage 15 awaits explicit assignment. Stage 13.1 and Stages 10–13 are complete for their validated scopes. Stage 09 is complete for the assigned trial. Stage 08 remains partial.
 The [Stage 10 regression test plan](10-ai-planner-test-plan.md) records the follow-up cases and open findings.
 Historical prerequisite receipts remain under `receipts/`.
 The [scan customer plan and stage map](../sol-prompt-to-preview-plan.md) explains how Stages 08–18 connect the studio delivery to first playback, correction and an observed customer trial. The numbered documents own the work.
@@ -54,7 +54,7 @@ Read top to bottom. Dependencies, not filename proximity, determine readiness. E
 | 12 | [Define requested objects and semantic surfaces](12-object-contracts.md) | 11 | [Complete for validated scope](receipts/12.md) |
 | 13 | [Construct simple objects transactionally](13-object-builder.md) | 12 | [Complete for validated scope](receipts/13.md) |
 | 13.1 | [Review collisions against complete objects](13.1-object-collision.md) | 13 | [Complete for validated scope](receipts/13.1.md) |
-| 14 | [Connect movement goals to objects](14-object-interaction.md) | 13.1 | Planned |
+| 14 | [Connect movement goals to objects](14-object-interaction.md) | 13.1 | [Complete for validated scope](receipts/14.md) |
 | 15 | [Assemble requested preview scenes](15-scene-builder.md) | 14 | Planned |
 | 16 (optional) | [Add selected existing clips as library movements](16-clip-library.md) | 15 | Planned |
 | 17 | [Measure and optimize the complete pipeline](17-performance.md) | 15 | Planned |

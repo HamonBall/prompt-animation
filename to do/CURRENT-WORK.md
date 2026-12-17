@@ -1,12 +1,17 @@
 # Current work pointer
 
-Updated 2026-12-14 against the working tree based on `349be48`.
+Updated 2026-12-17 against the working tree based on `5066ecc`.
 
-- Latest completed assignment is [Stage 13.1 object collision review](stages/13.1-object-collision.md).
+- Latest completed assignment is [Stage 14 object interaction](stages/14-object-interaction.md).
+  Validated chair and table support, full-prop clearance, modal rollback and recovery,
+  gestures, timing correction, full-motion evidence and storage. See the
+  [handoff](stages/handoffs/RESUME-14.md) and [receipt](stages/receipts/14.md).
+  Stage 15 awaits explicit assignment.
+
+- [Stage 13.1 object collision review](stages/13.1-object-collision.md) is complete for the validated scope.
   Static props, bounded sweep review, acquired contact, rollback and full-motion diagnostics passed.
   The follow-up verified native speed bounds for supported baked Blender actions.
   See the [handoff](stages/handoffs/RESUME-13.1.md) and [receipt](stages/receipts/13.1.md).
-  Stage 14 awaits explicit assignment.
 
 - [Stage 13 object builder](stages/13-object-builder.md) is complete within its validated scope.
   Native geometry, rollback, resource ceilings and seat/floor regressions passed.

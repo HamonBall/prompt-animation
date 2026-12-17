@@ -1,6 +1,7 @@
 # Stage 14 — Connect movement goals to objects
 
-Status: planned. Dependencies: [13.1](13.1-object-collision.md).
+Status: complete for the validated scope. See the [receipt](receipts/14.md).
+Dependencies: [13.1](13.1-object-collision.md).
 
 Read [00-START-HERE.md](00-START-HERE.md) and completed prerequisite receipts before execution. Its budgets, numeric tolerances, regression rules and receipt format apply here. Implement only this document.
 

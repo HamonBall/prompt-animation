@@ -340,7 +340,8 @@ def check_measured_seam(previous, current):
         fail('ENTRY_MISMATCH', 'Continuation changed the measured pose at the shared frame')
 
 
-def bake_measured_sequence(handle, action, first, continuations, profile, progress, first_time_scale):
+def bake_measured_sequence(handle, action, first, continuations, profile, progress, first_time_scale,
+                           support_height=None):
     """Bake local compiled segments into an uncommitted action with shared seams."""
     samples, adapters, source_map = [], [], []
     offset, keyed_root = 0, False
@@ -358,7 +359,7 @@ def bake_measured_sequence(handle, action, first, continuations, profile, progre
         if offset + frames + 1 > MAX_SAMPLES:
             fail('RESOURCE_LIMIT', 'Measured sequence exceeds the shared sample budget')
         try:
-            adapter = FragmentAdapter(handle, motion, profile, time_scale=scale)
+            adapter = FragmentAdapter(handle, motion, profile, time_scale=scale, support_height=support_height)
         except MotionContractError as error:
             error.details.setdefault('segment', index)
             raise
@@ -405,16 +406,20 @@ def bake_measured_sequence(handle, action, first, continuations, profile, progre
     return action, samples, report, tuple(source_map)
 
 
-def bake_candidate_frames(handle, plan, repair_floor, progress, profile=None, continuations=(), time_scale=1):
+def bake_candidate_frames(handle, plan, repair_floor, progress, profile=None, continuations=(), time_scale=1,
+                          resolved_surfaces=None, support_height=None):
     rig, scene = handle.rig, handle.scene
     typed = isinstance(plan, ExecutableMotion)
-    adapter = FragmentAdapter(handle, plan, profile, time_scale=time_scale) if typed and not continuations else None
+    adapter = (FragmentAdapter(handle, plan, profile, time_scale=time_scale, resolved_surfaces=resolved_surfaces,
+                               support_height=support_height)
+               if typed and not continuations else None)
     revision = plan.entry_snapshot.revision if typed else plan.revision
     action = bpy.data.actions.new(f'Avatar motion r{revision}')
     rig.animation_data.action = action
     try:
         if continuations:
-            return (yield from bake_measured_sequence(handle, action, plan, continuations, profile, progress, time_scale))
+            return (yield from bake_measured_sequence(handle, action, plan, continuations, profile, progress,
+                                                      time_scale, support_height))
         if typed:
             samples = []
             count = math.ceil(plan.duration_s * plan.fps * time_scale - 1e-9)
@@ -698,7 +703,8 @@ def _resolved_endpoint(plan, controls):
 
 def build_action_frames(handle, plan, progress=lambda fraction: None, allow_experimental=False, *,
                         profile=None, continuations=(), endpoint_plan=None, compare_candidate=None,
-                        retain_measurements=False, from_start=False, time_scale=1, object_review=None):
+                        retain_measurements=False, from_start=False, time_scale=1, object_review=None,
+                        resolved_surfaces=None, support_height=None):
     """Commit only reviewed motion. One measured repair attempt; restore everything on failure."""
     typed = isinstance(plan, ExecutableMotion)
     if time_scale != 1 and (time_scale != 2 or not typed or plan.loop is not None
@@ -729,14 +735,16 @@ def build_action_frames(handle, plan, progress=lambda fraction: None, allow_expe
         if from_start:
             scene.frame_set(scene.frame_start)
         if typed:
-            adapter = FragmentAdapter(handle, plan, profile)  # read-only preflight
+            adapter = FragmentAdapter(handle, plan, profile, resolved_surfaces=resolved_surfaces,
+                                      support_height=support_height)
             if adapter.moves_root or continuations:
                 object_pose = {name: tuple(getattr(rig, name))
                                for name in ('location', 'scale', 'rotation_quaternion',
                                             'rotation_euler', 'rotation_axis_angle')}
                 object_pose['rotation_mode'] = rig.rotation_mode
         action, samples, report, source_map = yield from bake_candidate_frames(
-            handle, plan, False, lambda f: progress(f * .5), profile, continuations, time_scale)
+            handle, plan, False, lambda f: progress(f * .5), profile, continuations, time_scale,
+            resolved_surfaces, support_height)
         before = report.to_dict()
         repaired = False
         if not typed and not report.passed and all(i.kind == 'floor_penetration' for i in report.issues):
@@ -750,7 +758,25 @@ def build_action_frames(handle, plan, progress=lambda fraction: None, allow_expe
             from .object_collision import BlenderCollisionReview
             if type(object_review) is not BlenderCollisionReview:
                 fail('INVALID_PARAMETER', 'Prop review requires a versioned Blender collision review')
-            collisions = object_review(handle, len(samples), plan.fps)
+            baked_supports = None
+            if object_review.measured_contact is not None:
+                if not typed:
+                    fail('INVALID_PARAMETER', 'Measured prop support requires compiled contact samples')
+
+                def baked_supports(frame):
+                    return object_review.contacts_for(samples[frame - 1]['snapshot'])
+
+                anchor = object_review.measured_contact[0]
+                gaps = [(row['frame'], row['semantic_details']['support_skin_gaps_m'][anchor])
+                        for row in samples if object_review.contacts_for(row['snapshot'])]
+                if not gaps:
+                    fail('ENTRY_MISMATCH', 'The motion did not acquire the requested object support')
+                frame, gap = max(gaps, key=lambda row: row[1])
+                report.metrics['prop_support_max_gap_m'] = gap
+                if gap > .003:
+                    report.issues.append(MotionIssue('object_support_gap', frame, anchor, gap, .003, ''))
+
+            collisions = yield from object_review.frames(handle, len(samples), plan.fps, baked_supports=baked_supports)
             report.metrics['prop_collision_coverage'] = asdict(collisions.coverage)
             report.metrics['prop_collision_status'] = collisions.status
             report.metrics['prop_collision_issue_count'] = collisions.issue_count
@@ -812,6 +838,8 @@ def build_action_frames(handle, plan, progress=lambda fraction: None, allow_expe
                 result['ending_pose'] = endpoint
             if plan.loop is not None:
                 result.update(loop=to_dict(plan.loop), loop_seams=loop_seams)
+            if object_review is not None and object_review.publish_candidate and report.passed:
+                object_review.publish(scene)
             if report.passed and not allow_experimental and old_action and old_action.users == 0:
                 bpy.data.actions.remove(old_action)
             return result
@@ -821,6 +849,8 @@ def build_action_frames(handle, plan, progress=lambda fraction: None, allow_expe
         scene.frame_set(1)
         progress(1)
         ending_pose = _resolved_endpoint(plan, dict(samples[-1]['controls']))
+        if object_review is not None and object_review.publish_candidate and report.passed:
+            object_review.publish(scene)
         if report.passed and not allow_experimental and old_action and old_action.users == 0:
             bpy.data.actions.remove(old_action)
         return {'frames': len(samples), 'action': action.name, 'review': report.to_dict(),
